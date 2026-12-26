@@ -1,0 +1,26 @@
+[package]
+name = "kitstep-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "kitstep"
+path = "src/main.rs"
+
+[dependencies]
+kitstep-core = { path = "../kitstep-core" }
+tokio.workspace = true
+serde_json.workspace = true
+clap = { version = "4", features = ["derive"] }
+comfy-table = "7"
+anyhow = "1"
+glob = "0.3"
+
+[dev-dependencies]
+tempfile = "3"
