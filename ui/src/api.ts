@@ -6,6 +6,7 @@ export type SourceKind = "github" | "npm";
 export type Mode =
   "UserInstaller" | "SystemInstaller" | "Portable" | "SingleBinaryCli";
 export type Status =
+  | "Missing"
   | "Scanned"
   | "UpdateAvailable"
   | "Current"
@@ -296,6 +297,7 @@ export type SkillSource =
     }
   | { kind: "local" };
 export type SkillStatus =
+  | "Missing"
   | "Local"
   | "UpToDate"
   | "UpdateAvailable"
@@ -432,7 +434,9 @@ export const api = {
     invoke<RollbackResult>("start_rollback", { id, generation, confirmation }),
   rollbackUsage: () => invoke<RollbackUsage>("rollback_usage"),
   clearRollbacks: () => invoke<void>("clear_rollback_backups"),
-  scan: () => invoke<Response<Candidate>>("scan_local_apps"),
+  scan: () => invoke<Response<Candidate> & { removed_count: number }>("scan_local_apps"),
+  watchMissing: (id: string) => invoke<void>("watch_missing_app", { id }),
+  rebindNpm: (id: string, dir: string) => invoke<void>("rebind_npm", { id, dir }),
   review: (ids: string[]) => invoke<Response<Row>>("review_packages", { ids }),
   publicWeb: (repositories: string[], enabled: boolean) =>
     invoke<void>("set_public_web", { repositories, enabled }),
@@ -493,6 +497,7 @@ export const api = {
   cliEnvStatus: () => invoke<CliEnvItem[]>("cli_env_status"),
   skillPresets: () => invoke<SkillPresetDir[]>("list_skill_presets"),
   scanSkills: () => invoke<SkillScanResult>("scan_skills"),
+  removeMissingSkill: (id: string) => invoke<void>("remove_missing_skill", { id }),
   listSkills: () => invoke<SkillView[]>("list_skills"),
   checkSkills: () => invoke<SkillView[]>("check_skills"),
   checkSkill: (id: string) => invoke<SkillView>("check_skill", { id }),

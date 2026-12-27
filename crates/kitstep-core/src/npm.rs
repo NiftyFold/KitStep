@@ -703,6 +703,10 @@ pub async fn upgrade_npm_app(
     emit: &(dyn Fn(String) + Send + Sync),
 ) -> Result<NpmUpgradeResult> {
     ensure!(app.watch.is_none(), "仅关注项目不能执行更新");
+    ensure!(
+        app.install_path.join("package.json").is_file(),
+        "未找到本地软件包，请重新扫描"
+    );
     let pkg = app.npm_package.as_deref().context("缺少 npm 包名信息")?;
     let pm = PackageManager::parse(app.package_manager.as_deref().unwrap_or("npm"))?;
     let clean_target = validate_version_spec(target_version)?;

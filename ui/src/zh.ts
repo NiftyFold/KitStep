@@ -17,6 +17,7 @@ export const filters = [
   "桌面软件",
 ];
 export const statuses: Record<Status, string> = {
+  Missing: "未找到程序",
   Scanned: "待检查",
   UpdateAvailable: "可更新",
   Current: "最新版",

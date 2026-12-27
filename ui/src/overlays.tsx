@@ -23,7 +23,7 @@ import {
   type Run,
   type Progress,
 } from "./api";
-import { reason, ready, held } from "./state";
+import { formatLocalPath, reason, ready, held } from "./state";
 import {
   isMissingChecksum,
   packageLabel,
@@ -565,6 +565,7 @@ export function Details({
   onUpdate,
   onRollback,
   onRemove,
+  onWatch,
   onSeen,
   onInstall,
   disabled,
@@ -590,6 +591,7 @@ export function Details({
   onUpdate: () => void;
   onRollback: () => Promise<void>;
   onRemove: () => void;
+  onWatch: () => void;
   onSeen: () => void;
   onInstall: () => void;
 }) {
@@ -616,7 +618,7 @@ export function Details({
     };
   }, [b.id, isNpm]);
   useEffect(() => {
-    if (disabled || b.watch) return;
+    if (disabled || b.watch || r.status === "Missing") return;
     let canceled = false;
     api
       .detail(b.id)
@@ -630,10 +632,30 @@ export function Details({
     return () => {
       canceled = true;
     };
-  }, [b.id, disabled]);
+  }, [b.id, disabled, r.status]);
   const open = (href: string) => run("打开链接", () => api.external(href));
   const repo = "https://github.com/" + b.repository;
   const patch = (x: Partial<Binding>) => onSave({ ...fields(row), ...x });
+  if (r.status === "Missing") {
+    return (
+      <Overlay drawer {...{ icon, closing, phaseClass, onTransitionEnd, onClose }} title={b.name}>
+        <div className="drawerbody">
+          <span className="status"><i />未找到程序</span>
+          <p className="my-4">
+            {isNpm
+              ? "未找到全局软件包。可选择包含 package.json 的目录，或重新安装后扫描本机。"
+              : "程序可能已卸载或移动。连接存储设备后重新扫描，或重新指定程序路径。"}
+          </p>
+          <code>{formatLocalPath(isNpm ? b.install_path : b.executable)}</code>
+          <div className="actions my-5 flex-wrap">
+            <button disabled={disabled} onClick={onEdit}>重新指定路径</button>
+            <button disabled={disabled} onClick={onWatch}>转为仅关注</button>
+            <button disabled={disabled} onClick={onRemove}>从列表移除</button>
+          </div>
+        </div>
+      </Overlay>
+    );
+  }
   if (b.watch) {
     const w = b.watch;
     return (
@@ -648,8 +670,8 @@ export function Details({
       >
         <div className="drawerbody">
           <div className="flex gap-2 items-center">
-            <button className="link" onClick={() => open(repo)}>
-              {b.repository}
+            <button className="link" onClick={() => open(isNpm ? w.release_url : repo)}>
+              {b.npm_package ?? b.repository}
               <ExternalLink />
             </button>
             <em>仅关注</em>
@@ -684,9 +706,9 @@ export function Details({
             )}
           </div>
           <div className="actions my-5 flex-wrap">
-            <button className="tint" disabled={disabled} onClick={onInstall}>
+            {!isNpm && <button className="tint" disabled={disabled} onClick={onInstall}>
               下载并安装到本地
-            </button>
+            </button>}
             <button disabled={disabled} onClick={onRemove}>
               取消关注
             </button>

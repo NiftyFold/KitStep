@@ -1,12 +1,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(windows)]
+mod window_layout;
 #[cfg(target_os = "windows")]
 mod window_theme;
 
 use anyhow::{Result, ensure};
 use kitstep_core::{
     InstallMode,
-    desktop::{Binding, Bootstrap, Candidate, Desktop, Details, Progress, Response, Row, Target},
+    desktop::{Binding, Bootstrap, Desktop, Details, Progress, Response, Row, ScanResult, Target},
     scanner,
     source::Quota,
     storage::{AppPaths, Settings},
@@ -80,7 +82,9 @@ macro_rules! command {
 command!(get_bootstrap_state(d)->Bootstrap{d.bootstrap().await});
 command!(list_managed_apps(d)->Vec<Row>{d.list().await});
 command!(get_app_detail(d,id:String)->Details{d.detail(&id).await});
-command!(scan_local_apps(d)->Response<Candidate>{d.scan().await});
+command!(scan_local_apps(d)->ScanResult{d.scan().await});
+command!(watch_missing_app(d,id:String)->(){d.watch_missing(&id)});
+command!(rebind_npm(d,id:String,dir:PathBuf)->(){d.rebind_npm(&id,dir)});
 command!(set_public_web(d,repositories:Vec<String>,enabled:bool)->(){d.set_public_web(repositories,enabled)});
 command!(verify_apps(d,ids:Vec<String>)->(){d.store.verify(&ids)});
 command!(detect_installation(_d,path:PathBuf)->(PathBuf,InstallMode){Ok(scanner::selected(&path,None)?)});
@@ -177,6 +181,7 @@ command!(rollback_npm_cli(d,app:AppHandle,id:String,generation:String)->String{
 command!(cli_env_status(_d)->Vec<kitstep_core::npm::CliEnvItem>{Ok(kitstep_core::npm::env_status().await)});
 command!(list_skill_presets(d)->Vec<kitstep_core::skills::SkillPresetDir>{Ok(kitstep_core::skills::preset_dirs(&d.store.settings()?))});
 command!(scan_skills(d)->kitstep_core::skills::SkillScanResult{kitstep_core::skills::scan_and_persist(&d.store)});
+command!(remove_missing_skill(d,id:String)->(){d.store.remove_missing_skill(&id)});
 command!(list_skills(d)->Vec<kitstep_core::skills::SkillView>{kitstep_core::skills::list_views(&d.store)});
 command!(check_skills(d)->Vec<kitstep_core::skills::SkillView>{
     let client=d.github()?;
@@ -247,30 +252,6 @@ fn json_file(path: &Path) -> Result<()> {
     Ok(())
 }
 
-// Tao's set_window_icon sends ICON_SMALL only. Windows uses ICON_BIG for
-// the taskbar and Alt+Tab. Tauri's winres embeds the ICO as group 32512.
-#[cfg(windows)]
-fn set_taskbar_icon(window: &tauri::WebviewWindow) -> Result<()> {
-    use windows_sys::Win32::{System::LibraryLoader::GetModuleHandleW, UI::WindowsAndMessaging::*};
-    let hwnd = window.hwnd()?.0;
-    // LR_SHARED keeps this resource alive for the window's entire lifetime.
-    unsafe {
-        let module = GetModuleHandleW(std::ptr::null());
-        ensure!(!module.is_null(), "Missing executable module");
-        let icon = LoadImageW(
-            module,
-            IDI_APPLICATION,
-            IMAGE_ICON,
-            0,
-            0,
-            LR_DEFAULTSIZE | LR_SHARED,
-        );
-        ensure!(!icon.is_null(), "Missing taskbar icon resource");
-        SendMessageW(hwnd, WM_SETICON, ICON_BIG as usize, icon as isize);
-    }
-    Ok(())
-}
-
 fn main() {
     tauri::Builder::default()
         .manage(UpdateLock::default())
@@ -315,8 +296,12 @@ fn main() {
                 window.set_icon(icon.clone())?;
             }
             #[cfg(windows)]
-            if let Err(error) = set_taskbar_icon(&window) {
-                eprintln!("Taskbar icon unavailable: {error}");
+            if let Err(error) = window_layout::place(&window, &app.config().app.windows[0]) {
+                eprintln!("Using configured window bounds: {error}");
+            }
+            #[cfg(windows)]
+            if let Err(error) = window_layout::install_icons(&window) {
+                eprintln!("Using default window icon: {error}");
             }
             Ok(())
         })
@@ -326,6 +311,8 @@ fn main() {
             list_managed_apps,
             get_app_detail,
             scan_local_apps,
+            watch_missing_app,
+            rebind_npm,
             set_public_web,
             verify_apps,
             detect_installation,
@@ -372,6 +359,7 @@ fn main() {
             cli_env_status,
             list_skill_presets,
             scan_skills,
+            remove_missing_skill,
             list_skills,
             check_skills,
             check_skill,

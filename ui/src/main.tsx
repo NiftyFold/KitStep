@@ -47,8 +47,10 @@ import {
   abnormal,
   isAgentCli,
   selection,
+  selectableRow,
   held,
   totals,
+  scanSummary,
   checkSummary,
   ready,
   matches,
@@ -157,7 +159,7 @@ function ToastItem({
     </div>
   );
 }
-function Status({
+export function Status({
   paused,
   reviewing,
   row,
@@ -171,6 +173,7 @@ function Status({
   reviewing: boolean;
 }) {
   const state = row.report.status;
+  if (state === "Missing") return <span className="status"><i />{statuses.Missing}</span>;
   if (row.binding.watch && !row.report.error) {
     const w = row.binding.watch;
     if (!w.latest_version) return <span className="status">等待首次发布</span>;
@@ -494,15 +497,16 @@ export function App() {
     };
   }, [mode]);
   const apps = data.apps;
-  const problems = apps.filter((r) => r.report.error || held(r));
-  const checkBlocked = !apps.some((r) => canCheck(r, quota, now));
+  const present = apps.filter((r) => r.report.status !== "Missing");
+  const problems = present.filter((r) => r.report.error || held(r));
+  const checkBlocked = !present.some((r) => canCheck(r, quota, now));
   const filesAllowed = (r: Row) => canUseFiles(r, quota, now);
   const waiting = apps.filter(needsPackage);
   const resumable = waiting.filter(filesAllowed);
   const installable = apps.filter(
     (r) => r.binding.verified && ready(r) && filesAllowed(r),
   );
-  const restricted = apps.some(
+  const restricted = present.some(
     (r) =>
       !filesAllowed(r) &&
       (ready(r) || needsPackage(r) || !canCheck(r, quota, now)),
@@ -534,7 +538,7 @@ export function App() {
           .includes(query.trim().toLowerCase()),
     )
     .sort((a, b) => Number(ready(b)) - Number(ready(a)));
-  const selectable = rows.filter((r) => !r.binding.watch);
+  const selectable = rows.filter(selectableRow);
   const {
     picked,
     targets: matchedTargets,
@@ -639,17 +643,24 @@ export function App() {
       set(fresh);
       filter(0);
       search("");
-      const n = fresh.apps.length - apps.length;
+      choose([]);
+      progress({});
+      const removed = res.removed_count ?? 0;
+      const added = Math.max(0, fresh.apps.length - apps.length + removed);
       const errors = res.items.filter((item) => item.report.error).length;
-      if (errors)
-        return (
-          (n > 0 ? "已添加 " + n + " 款软件，" : "") +
-          errors +
-          " 款候选软件暂时无法核对，请稍后重新扫描"
-        );
-      return n > 0
-        ? "已添加 " + n + " 款软件，请核对 GitHub 仓库"
-        : "扫描完成，未发现新的匹配软件";
+      return scanSummary(added, removed, errors);
+    });
+  const removeApp = (target: Row) =>
+    run("移除", async () => {
+      await api.remove(target.binding.id);
+      select("");
+      choose((ids) => ids.filter((id) => id !== target.binding.id));
+      await refresh();
+      return target.binding.watch
+        ? "已取消关注"
+        : target.report.status === "Missing"
+          ? "已从列表移除"
+          : "已从列表移除，软件仍保留在本机";
     });
   const restore = (path: string) =>
     run("恢复", async () => {
@@ -1200,12 +1211,13 @@ export function App() {
                 </div>
                 {rows.map((r) => {
                   const { binding: b, report: t } = r;
+                  const missing = t.status === "Missing";
                   const event = lastEvent(r, events[b.id]);
                   const suppressRowError =
-                    !event &&
+                    missing || (!event &&
                     (held(r) ||
                       isMissingChecksum(t.error) ||
-                      (!b.verified && /SHA-256|校验/.test(t.error ?? "")));
+                      (!b.verified && /SHA-256|校验/.test(t.error ?? ""))));
                   const detail =
                     (event?.reason &&
                     !/GitHub 已暂停检查|等待 GitHub 恢复后检查/.test(
@@ -1226,7 +1238,7 @@ export function App() {
                       key={b.id}
                     >
                       <div className="gridrow">
-                        {b.watch ? (
+                        {!selectableRow(r) ? (
                           <span />
                         ) : (
                           <input
@@ -1252,7 +1264,7 @@ export function App() {
                           <span>
                             <span className="nameplate">
                               <strong>{b.name}</strong>
-                              {!b.verified && (
+                              {!missing && !b.verified && (
                                 <span className="fresh">新发现</span>
                               )}
                               {isAgentCli(r) && (
@@ -1322,7 +1334,18 @@ export function App() {
                           event={event}
                         />
                         <div className="actions">
-                          {b.watch ? (
+                          {missing ? (
+                            <button
+                              className="small"
+                              disabled={disabled}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void removeApp(r);
+                              }}
+                            >
+                              移除
+                            </button>
+                          ) : b.watch ? (
                             b.watch.latest_version !== b.watch.seen_version ? (
                               <button
                                 className="small tint"
@@ -1557,7 +1580,23 @@ export function App() {
               initial: { repository: repo },
             });
           }}
-          onEdit={() => editRow(appDrawerState.item!.binding.id)}
+          onEdit={() => {
+            const b = appDrawerState.item!.binding;
+            if (b.source_kind !== "npm") return editRow(b.id);
+            void run("重新指定路径", async () => {
+              const dir = await api.pick(true);
+              if (!dir) return;
+              await api.rebindNpm(b.id, dir);
+              await refresh();
+              return "已更新软件包路径";
+            });
+          }}
+          onWatch={() => run("转为仅关注", async () => {
+            await api.watchMissing(appDrawerState.item!.binding.id);
+            select("");
+            await refresh();
+            return "已转为仅关注";
+          })}
           onCheck={() => check(appDrawerState.item!.binding.id)}
           paused={!filesAllowed(appDrawerState.item)}
           checkBlocked={!canCheck(appDrawerState.item, quota, now)}
@@ -1594,17 +1633,7 @@ export function App() {
           onSave={(b) =>
             run("保存", () => bind(b, appDrawerState.item!.binding.id))
           }
-          onRemove={() =>
-            run("移除", async () => {
-              const target = appDrawerState.item!;
-              await api.remove(target.binding.id);
-              select("");
-              await refresh();
-              return target.binding.watch
-                ? "已取消关注"
-                : "已从列表移除，软件仍保留在本机";
-            })
-          }
+          onRemove={() => removeApp(appDrawerState.item!)}
           {...{ disabled, run }}
         />
       )}

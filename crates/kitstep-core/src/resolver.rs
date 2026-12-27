@@ -26,6 +26,7 @@ pub struct Evidence {
 }
 #[derive(Debug, Serialize, PartialEq, Eq, Clone)]
 pub enum Status {
+    Missing,
     Skipped,
     Scanned,
     NeedsConfirmation,

@@ -108,7 +108,7 @@ pub struct GitHubReleaseSource {
     mock: Option<(String, Arc<std::sync::atomic::AtomicI64>)>,
 }
 
-fn release_path(repo: &str, pre: bool) -> String {
+pub(crate) fn release_path(repo: &str, pre: bool) -> String {
     format!(
         "repos/{}/releases{}",
         repo.to_ascii_lowercase(),

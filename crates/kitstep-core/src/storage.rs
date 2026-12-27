@@ -435,26 +435,29 @@ pub struct StateStore(
 fn json(value: impl Serialize) -> Result<String> {
     Ok(serde_json::to_string(&value)?)
 }
+fn exec_key(a: &ManagedApp) -> Result<String> {
+    if a.source_kind == SourceKind::Npm {
+        let pkg = a.npm_package.as_deref().unwrap_or("").to_ascii_lowercase();
+        if a.watch.is_some() {
+            Ok(format!("npm-watch:{pkg}"))
+        } else if !a.executable.as_os_str().is_empty() {
+            Ok(a.executable.to_str().context("Invalid path")?.to_owned())
+        } else {
+            Ok(format!(
+                "npm:{pkg}:{}",
+                a.install_path.to_string_lossy().to_ascii_lowercase()
+            ))
+        }
+    } else if a.watch.is_some() {
+        Ok(format!("watch:{}", a.repository.to_ascii_lowercase()))
+    } else {
+        Ok(a.executable.to_str().context("Invalid path")?.to_owned())
+    }
+}
 fn save(c: &Connection, a: &ManagedApp) -> Result<()> {
     a.validate()?;
     let (owner, repo) = a.repository.split_once('/').unwrap();
-    let exec_key = if a.source_kind == SourceKind::Npm {
-        let pkg = a.npm_package.as_deref().unwrap_or("").to_ascii_lowercase();
-        if a.watch.is_some() {
-            format!("npm-watch:{pkg}")
-        } else if !a.executable.as_os_str().is_empty() {
-            a.executable.to_str().context("Invalid path")?.to_owned()
-        } else {
-            format!(
-                "npm:{pkg}:{}",
-                a.install_path.to_string_lossy().to_ascii_lowercase()
-            )
-        }
-    } else if a.watch.is_some() {
-        format!("watch:{}", a.repository.to_ascii_lowercase())
-    } else {
-        a.executable.to_str().context("Invalid path")?.to_owned()
-    };
+    let exec_key = exec_key(a)?;
     let source_kind_str = match a.source_kind {
         SourceKind::Github => "github",
         SourceKind::Npm => "npm",
@@ -533,6 +536,16 @@ impl StateStore {
     pub fn save(&self, a: &ManagedApp) -> Result<()> {
         save(&self.db(), a)
     }
+    // Editing a discovery protects the user's settings without implicitly
+    // approving an unverified repository.
+    pub(crate) fn save_bound(&self, a: &ManagedApp) -> Result<()> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        save(&tx, a)?;
+        tx.execute("UPDATE managed_apps SET user_bound=1 WHERE id=?", [&a.id])?;
+        tx.commit()?;
+        Ok(())
+    }
     pub fn mark_watch_seen(&self, id: &str) -> Result<()> {
         let changed=self.db().execute(
             "UPDATE managed_apps SET watch_json=json_set(watch_json,'$.seen_version',json_extract(watch_json,'$.latest_version')),
@@ -566,14 +579,42 @@ impl StateStore {
         tx.commit()?;
         Ok(())
     }
-    pub(crate) fn save_all(&self, apps: &[ManagedApp]) -> Result<()> {
+    // A scan may spend time resolving releases. Recheck ownership before pruning,
+    // and keep shared caches while another install or subscription uses them.
+    pub(crate) fn sync_scan(&self, apps: &[ManagedApp], missing: &[ManagedApp]) -> Result<usize> {
         let mut db = self.db();
         let tx = db.transaction()?;
+        let mut removed = 0;
+        for app in missing {
+            let key = exec_key(app)?;
+            removed += tx.execute(
+                "DELETE FROM managed_apps WHERE id=? AND verified=0 AND user_bound=0 AND watch_json IS NULL
+                 AND executable_path=? AND NOT EXISTS (SELECT 1 FROM ignored_apps WHERE identifier=executable_path)",
+                params![app.id, key],
+            )?;
+        }
         for app in apps {
             save(&tx, app)?;
         }
+        for app in missing {
+            if let Some(pkg) = &app.npm_package {
+                tx.execute("DELETE FROM npm_cache WHERE pkg_key=lower(?1) AND NOT EXISTS
+                    (SELECT 1 FROM managed_apps WHERE npm_package=?1 COLLATE NOCASE)", [pkg])?;
+            } else if !tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM managed_apps WHERE repo_owner||'/'||repo_name=? COLLATE NOCASE)",
+                [&app.repository], |r| r.get::<_,bool>(0),
+            )? {
+                for pre in [false, true] {
+                    let suffix = format!(":{}", crate::source::release_path(&app.repository, pre));
+                    for table in ["etag_cache", "github_checks", "github_stale"] {
+                        tx.execute(&format!("DELETE FROM {table} WHERE substr(repo_key,-length(?1))=?1"), [&suffix])?;
+                    }
+                    tx.execute("UPDATE github_public_web SET tag=NULL WHERE substr(repo_key,-length(?1))=?1", [&suffix])?;
+                }
+            }
+        }
         tx.commit()?;
-        Ok(())
+        Ok(removed)
     }
 
     pub fn set_version(&self, id: &str, version: &str) -> Result<()> {
@@ -774,6 +815,7 @@ impl StateStore {
         let tx = c.transaction()?;
         for a in m.apps {
             save(&tx, &a)?;
+            tx.execute("UPDATE managed_apps SET user_bound=1 WHERE id=?", [&a.id])?;
         }
         for key in m.ignored {
             tx.execute("INSERT OR IGNORE INTO ignored_apps VALUES(?)", [key])?;

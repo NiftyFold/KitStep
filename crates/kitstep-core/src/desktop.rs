@@ -64,6 +64,13 @@ pub struct Bootstrap {
     pub oauth_available: bool,
 }
 #[derive(Serialize)]
+pub struct ScanResult {
+    pub items: Vec<Candidate>,
+    pub quota: Quota,
+    pub removed_count: usize,
+}
+
+#[derive(Serialize)]
 pub struct Response<T> {
     pub items: Vec<T>,
     pub quota: Quota,
@@ -103,6 +110,70 @@ fn repository(value: &str) -> Result<String> {
         "请输入 owner/repo 或 GitHub 仓库地址"
     );
     Ok(repo.to_owned())
+}
+
+fn local_file(app: &ManagedApp) -> PathBuf {
+    if app.source_kind == SourceKind::Npm {
+        app.install_path.join("package.json")
+    } else {
+        app.executable.clone()
+    }
+}
+
+fn missing(app: &ManagedApp) -> bool {
+    app.watch.is_none() && !local_file(app).is_file()
+}
+
+fn same_source(old: &ManagedApp, new: &ManagedApp) -> bool {
+    old.watch.is_none()
+        && old.source_kind == new.source_kind
+        && match &new.npm_package {
+            Some(pkg) => old
+                .npm_package
+                .as_deref()
+                .is_some_and(|p| p.eq_ignore_ascii_case(pkg)),
+            None => old.repository.eq_ignore_ascii_case(&new.repository),
+        }
+}
+
+fn relocated(mut old: ManagedApp, new: ManagedApp) -> ManagedApp {
+    if old.mode != new.mode {
+        old.asset_rule = None;
+    }
+    old.executable = new.executable;
+    old.install_path = new.install_path;
+    old.last_known_version = new.last_known_version;
+    old.mode = new.mode;
+    old.package_manager = new.package_manager;
+    old.cli_command = new.cli_command;
+    old.evidence = new.evidence;
+    old
+}
+
+fn missing_row(binding: ManagedApp) -> Row {
+    Row {
+        report: Report {
+            app: binding.as_app(),
+            local: None,
+            repository: Some(binding.repository.clone()),
+            latest: None,
+            status: Status::Missing,
+            confidence: Confidence::High,
+            matched_asset: None,
+            evidence: vec![],
+            error: None,
+        },
+        binding,
+        check_state: CheckState::Unchecked,
+        checked_at: None,
+        last_failure: None,
+        notes: None,
+        sources: vec![],
+        web_access: WebAccess::ApiOnly,
+        version_only: false,
+        reviewed_manifest: None,
+        reviewed_digest: None,
+    }
 }
 
 fn high(r: &Report) -> bool {
@@ -344,6 +415,9 @@ impl Desktop {
         client: &GitHubReleaseSource,
         result: Option<Result<Check, String>>,
     ) -> Result<Row> {
+        if missing(&binding) {
+            return Ok(missing_row(binding));
+        }
         if binding.source_kind == SourceKind::Npm {
             return self.row_npm(binding, None).await;
         }
@@ -494,11 +568,7 @@ impl Desktop {
                 reviewed_digest = None;
             }
         }
-        if !binding.executable.is_file() {
-            check_state = CheckState::Failed;
-            report.status = Status::Error;
-            report.error = Some("找不到本机程序，请检查安装路径".into());
-        }
+
         if let Some(local) = &report.local {
             binding.last_known_version = Some(local.normalized.clone());
         }
@@ -611,6 +681,12 @@ impl Desktop {
         let mut checks = std::collections::HashMap::new();
         let mut confirmations = std::collections::HashMap::new();
         for app in targets {
+            if missing(&app) {
+                if review.is_none() {
+                    items.push(missing_row(app));
+                }
+                continue;
+            }
             if app.source_kind == SourceKind::Npm {
                 if review.is_some() {
                     continue;
@@ -739,7 +815,7 @@ impl Desktop {
             quota: client.quota(),
         })
     }
-    pub async fn scan(&self) -> Result<Response<Candidate>> {
+    pub async fn scan(&self) -> Result<ScanResult> {
         let client = self.github()?;
         let mut opts = ScanOptions::default();
         let settings = self.store.settings()?;
@@ -763,69 +839,40 @@ impl Desktop {
             })
         });
         let reports = resolver::inspect_all(apps, &opts.rules, Some(&client)).await;
-        let mut unmatched = self.integrate(reports)?;
-        // Discover globally installed Agent CLIs via npm/pnpm/bun package.json (zero GitHub API quota).
-        let extra_pkgs: Vec<String> = managed
+        let packages = managed
             .iter()
             .filter_map(|m| m.npm_package.clone())
-            .collect();
-        let npm_clis = npm::discover_global_clis(&extra_pkgs);
-        let current_managed = self.store.apps()?;
-        let mut new_npm = Vec::new();
-        for cli in npm_clis {
-            let pkg_key = cli.package.to_ascii_lowercase();
-            let already = current_managed.iter().any(|m| {
-                m.source_kind == SourceKind::Npm
-                    && m.npm_package
-                        .as_deref()
-                        .is_some_and(|p| p.eq_ignore_ascii_case(&pkg_key))
-                    && m.package_manager
-                        .as_deref()
-                        .is_none_or(|pm| pm.eq_ignore_ascii_case(cli.manager.as_str()))
-            });
-            let is_ignored = ignored.iter().any(|s| {
-                s.eq_ignore_ascii_case(&cli.executable.to_string_lossy())
-                    || s.eq_ignore_ascii_case(&cli.package)
-            });
-            if already || is_ignored {
-                continue;
-            }
-            if let Ok(mut app) = ManagedApp::npm(
-                cli.display_name,
-                cli.package,
-                cli.manager.as_str().into(),
-                cli.executable,
-                cli.package_dir,
-                Some(cli.command),
-                cli.github_repo,
-                None,
-            ) {
-                app.verified = false;
-                app.last_known_version = Some(cli.version);
-                new_npm.push(app);
-            }
-        }
-        if !new_npm.is_empty() {
-            self.store.save_all(&new_npm)?;
-        }
-        unmatched.retain(|c| !c.report.app.name.is_empty());
-        Ok(Response {
-            items: unmatched,
+            .collect::<Vec<_>>();
+        let clis = npm::discover_global_clis(&packages);
+        let (items, removed_count) = self.integrate(reports, clis, &ignored)?;
+        Ok(ScanResult {
+            items,
+            removed_count,
             quota: client.quota(),
         })
     }
-    fn integrate(&self, reports: Vec<Report>) -> Result<Vec<Candidate>> {
-        let mut added = Vec::new();
-        let mut unmatched = Vec::new();
+
+    fn integrate(
+        &self,
+        reports: Vec<Report>,
+        clis: Vec<npm::DiscoveredNpmCli>,
+        ignored: &[String],
+    ) -> Result<(Vec<Candidate>, usize)> {
+        let managed = self.store.apps()?;
+        let mut absent: Vec<_> = managed.iter().filter(|a| missing(a)).cloned().collect();
+        let mut changed = vec![];
+        let mut unmatched = vec![];
+        let mut candidates = vec![];
         for r in reports {
-            if r.repository
-                .as_deref()
-                .is_some_and(|r| r.eq_ignore_ascii_case("NiftyFold/KitStep"))
-                || !r.app.executable.is_file()
+            if !r.app.executable.is_file()
+                || r.app.name.is_empty()
+                || r.repository
+                    .as_deref()
+                    .is_some_and(|repo| repo.eq_ignore_ascii_case("NiftyFold/KitStep"))
             {
                 continue;
             }
-            if !high(&r) {
+            if r.confidence != Confidence::High || r.repository.is_none() {
                 unmatched.push(Candidate { report: r });
                 continue;
             }
@@ -835,7 +882,6 @@ impl Desktop {
                 r.app.mode,
                 r.repository.clone().unwrap(),
             )?;
-            a.verified = false;
             a.last_known_version = r.local.as_ref().map(|v| v.normalized.clone());
             a.evidence = r
                 .evidence
@@ -845,11 +891,145 @@ impl Desktop {
             if a.mode == InstallMode::SingleBinaryCli {
                 a.asset_pattern = r.matched_asset.as_ref().map(|s| glob::Pattern::escape(s));
             }
-            added.push(a);
+            // A known source can move even while GitHub is offline. New bindings
+            // still require the normal release and asset checks.
+            candidates.push((a, (!high(&r)).then_some(r)));
         }
-        self.store.save_all(&added)?;
-        Ok(unmatched)
+        for cli in clis {
+            if ignored.iter().any(|s| {
+                s.eq_ignore_ascii_case(&cli.executable.to_string_lossy())
+                    || s.eq_ignore_ascii_case(&cli.package)
+            }) || !cli.package_dir.join("package.json").is_file()
+            {
+                continue;
+            }
+            let mut a = ManagedApp::npm(
+                cli.display_name,
+                cli.package,
+                cli.manager.as_str().into(),
+                cli.executable,
+                cli.package_dir,
+                Some(cli.command),
+                cli.github_repo,
+                None,
+            )?;
+            a.last_known_version = Some(cli.version);
+            if let Some(old) = managed.iter().find(|old| {
+                same_source(old, &a) && old.package_manager == a.package_manager && !missing(old)
+            }) {
+                if old.install_path == a.install_path
+                    && (old.executable != a.executable
+                        || old.last_known_version != a.last_known_version)
+                {
+                    changed.push(relocated(old.clone(), a));
+                }
+                continue;
+            }
+            candidates.push((a, None));
+        }
+        // Never transfer a confirmed identity to an arbitrary copy when several
+        // installations of one project exist. Prefer the exact package manager.
+        let identities: Vec<_> = candidates.iter().map(|(a, _)| a.clone()).collect();
+        for (mut new, pending) in candidates {
+            let matches: Vec<_> = absent
+                .iter()
+                .enumerate()
+                .filter(|(_, old)| same_source(old, &new))
+                .collect();
+            let exact = matches
+                .iter()
+                .filter(|(_, old)| old.package_manager == new.package_manager)
+                .collect::<Vec<_>>();
+            let index = if exact.len() == 1 {
+                Some(exact[0].0)
+            } else if matches.len() == 1 {
+                Some(matches[0].0)
+            } else {
+                None
+            };
+            if let Some(index) = index.filter(|_| {
+                identities
+                    .iter()
+                    .filter(|a| {
+                        same_source(a, &new)
+                            && (exact.is_empty() || a.package_manager == new.package_manager)
+                    })
+                    .count()
+                    == 1
+            }) {
+                new = relocated(absent.swap_remove(index), new);
+            } else if let Some(report) = pending {
+                unmatched.push(Candidate { report });
+                continue;
+            } else {
+                new.verified = false;
+            }
+            changed.push(new);
+        }
+        // Access denied is not evidence of an uninstall. A remaining global
+        // package in another root is also enough to protect the record.
+        absent.retain(|a| {
+            !a.verified
+                && matches!(local_file(a).try_exists(), Ok(false))
+                && (a.source_kind != SourceKind::Npm || npm::resolve_installed_dir(a).is_none())
+        });
+        let removed = self.store.sync_scan(&changed, &absent)?;
+        Ok((unmatched, removed))
     }
+
+    pub fn rebind_npm(&self, id: &str, dir: PathBuf) -> Result<()> {
+        let mut app = self.get(id)?;
+        ensure!(
+            missing(&app) && app.source_kind == SourceKind::Npm,
+            "请重新扫描后再操作"
+        );
+        let file = dir.join("package.json");
+        let manifest: serde_json::Value = serde_json::from_str(
+            &crate::read_small(&file).context("请选择包含 package.json 的软件包目录")?,
+        )?;
+        ensure!(
+            manifest["name"].as_str() == app.npm_package.as_deref(),
+            "所选目录的包名不匹配"
+        );
+        app.last_known_version =
+            Some(npm::read_package_json_version(&dir).context("无法读取本地版本")?);
+        app.install_path = dir;
+        app.executable = file;
+        self.store.save_bound(&app)
+    }
+
+    pub fn watch_missing(&self, id: &str) -> Result<()> {
+        let mut app = self.get(id)?;
+        ensure!(missing(&app), "请重新扫描后再操作");
+        let duplicate = self.store.apps()?.into_iter().any(|other| {
+            other.id != app.id
+                && other.watch.is_some()
+                && other.source_kind == app.source_kind
+                && match &app.npm_package {
+                    Some(pkg) => other
+                        .npm_package
+                        .as_deref()
+                        .is_some_and(|p| p.eq_ignore_ascii_case(pkg)),
+                    None => other.repository.eq_ignore_ascii_case(&app.repository),
+                }
+        });
+        ensure!(!duplicate, "已在仅关注列表中，可直接从列表移除");
+        let mut watch =
+            ManagedApp::subscription(app.repository.clone(), String::new(), String::new())?
+                .watch
+                .unwrap();
+        if let Some(pkg) = &app.npm_package {
+            watch.release_url = format!("https://www.npmjs.com/package/{pkg}");
+            watch.repo_icon.clear();
+        }
+        app.watch = Some(watch);
+        app.install_path.clear();
+        app.executable.clear();
+        app.last_known_version = None;
+        app.verified = true;
+        self.store.save(&app)
+    }
+
     pub fn ignore(&self, path: String) -> Result<()> {
         self.store.ignore_app(&path)
     }
@@ -1007,7 +1187,7 @@ impl Desktop {
         a.include_prerelease = b.include_prerelease;
         a.skipped_tag = b.skipped_tag;
         a.last_known_version = version::detect(&a.as_app()).await.map(|v| v.normalized);
-        self.store.save(&a)?;
+        self.store.save_bound(&a)?;
         Ok(a.id)
     }
     fn record_preflight(
@@ -1183,7 +1363,11 @@ impl Desktop {
                 id: target.id.clone(),
                 event,
             };
-            if let Ok(app) = self.get(&target.id)
+            let binding = self.get(&target.id);
+            if binding.as_ref().is_ok_and(missing) {
+                continue;
+            }
+            if let Ok(app) = binding
                 && app.source_kind == SourceKind::Npm
             {
                 emit(wrap(UpdateProgressEvent::Queued));
@@ -1320,7 +1504,7 @@ mod tests {
             }
             reports.push(r);
         }
-        let unmatched = d.integrate(reports)?;
+        let (unmatched, _) = d.integrate(reports, vec![], &[])?;
         assert_eq!(unmatched.len(), 1);
         assert_eq!(unmatched[0].report.app.name, "Low");
         let apps = d.store.apps()?;
@@ -1466,6 +1650,7 @@ mod tests {
             "org/sample".into(),
         )?;
         app.verified = false;
+        fs::write(&app.executable, b"stub")?;
         d.store.save(&app)?;
         let targets = vec![Target {
             reviewed_manifest: None,
@@ -1519,6 +1704,330 @@ mod tests {
             serde_json::to_value(&event)?,
             serde_json::json!({"id":"app","stage":"Downloading","downloaded_bytes":3,"total_bytes":7})
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn scan_prunes_unverified_uninstalled_app_and_cleans_cache() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let d = Desktop::new(
+            AppPaths::new(dir.path()),
+            Arc::new(MemorySecrets::default()),
+        )?;
+        let exe = dir.path().join("TempTool.exe");
+        fs::write(&exe, b"stub")?;
+        let mut app = ManagedApp::new(
+            "TempTool".into(),
+            exe.clone(),
+            InstallMode::UserInstaller,
+            "org/temptool".into(),
+        )?;
+        app.verified = false;
+        d.store.save(&app)?;
+        let cache_key = d.github()?.key("org/temptool", false);
+        d.store.record_check(
+            &cache_key,
+            updater::now(),
+            Some((
+                "etag-1",
+                br#"{"tag_name":"v1.2.0","body":"notes","assets":[]}"#,
+            )),
+            None,
+        )?;
+        assert!(
+            d.github()?
+                .cached("org/temptool", false)
+                .map_err(anyhow::Error::msg)?
+                .checked_at
+                .is_some()
+        );
+
+        // Uninstall the unverified discovery and rescan.
+        fs::remove_file(&exe)?;
+        let (_, removed) = d.integrate(vec![], vec![], &[])?;
+        assert_eq!(removed, 1);
+        assert!(d.store.apps()?.is_empty());
+        assert!(
+            d.github()?
+                .cached("org/temptool", false)
+                .map_err(anyhow::Error::msg)?
+                .checked_at
+                .is_none()
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn verified_missing_app_stays_gentle_skips_updates_and_recovers() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let d = Desktop::new(
+            AppPaths::new(dir.path()),
+            Arc::new(MemorySecrets::default()),
+        )?;
+        let exe = dir.path().join("KeepTool.exe");
+        fs::write(&exe, b"stub")?;
+        let id = d
+            .save(
+                None,
+                Binding {
+                    name: "KeepTool".into(),
+                    repository: "org/keeptool".into(),
+                    mode: InstallMode::Portable,
+                    path: exe.clone(),
+                    asset_pattern: Some("KeepTool-*.zip".into()),
+                    skipped_tag: Some("v1.1.0".into()),
+                    include_prerelease: true,
+                },
+            )
+            .await?;
+
+        // Uninstall confirmed app -> rescan must keep it and mark Status::Missing.
+        fs::remove_file(&exe)?;
+        let (_, removed) = d.integrate(vec![], vec![], &[])?;
+        assert_eq!(removed, 0);
+        let rows = d.list().await?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].report.status, Status::Missing);
+        assert!(rows[0].report.error.is_none());
+        assert!(matches!(rows[0].check_state, CheckState::Unchecked));
+        assert_eq!(
+            rows[0].binding.asset_pattern.as_deref(),
+            Some("KeepTool-*.zip")
+        );
+        assert_eq!(rows[0].binding.skipped_tag.as_deref(), Some("v1.1.0"));
+        assert!(rows[0].binding.include_prerelease);
+
+        // Missing apps must never participate in batch updates or record failure history.
+        let targets = vec![Target {
+            id: id.clone(),
+            repository: "org/keeptool".into(),
+            tag: "v2.0.0".into(),
+            asset: "KeepTool-2.0.0.zip".into(),
+            reviewed_digest: None,
+            reviewed_manifest: None,
+        }];
+        let results = d.update(targets, |_| {}).await?;
+        assert!(results.is_empty());
+        assert!(d.store.history()?.is_empty());
+
+        // Restoring executable at the same path immediately recovers from Missing.
+        fs::write(&exe, b"stub")?;
+        assert_ne!(d.list().await?[0].report.status, Status::Missing);
+
+        // Removing again allows converting to watch-only (and prevents duplicates).
+        fs::remove_file(&exe)?;
+        d.watch_missing(&id)?;
+        let watched = d.list().await?;
+        assert_eq!(watched.len(), 1);
+        assert!(watched[0].binding.watch.is_some());
+        assert_ne!(watched[0].report.status, Status::Missing);
+
+        // Duplicate watch conversion returns a friendly error instead of raw SQLite failure.
+        let exe2 = dir.path().join("KeepTool2.exe");
+        let app2 = ManagedApp::new(
+            "KeepTool Copy".into(),
+            exe2,
+            InstallMode::Portable,
+            "org/keeptool".into(),
+        )?;
+        d.store.save(&app2)?;
+        let err = d.watch_missing(&app2.id).unwrap_err();
+        assert!(err.to_string().contains("已在仅关注列表中"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn scan_relocates_moved_app_preserving_verification_and_settings() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let d = Desktop::new(
+            AppPaths::new(dir.path()),
+            Arc::new(MemorySecrets::default()),
+        )?;
+        let old_dir = dir.path().join("old");
+        let new_dir = dir.path().join("new");
+        fs::create_dir_all(&old_dir)?;
+        fs::create_dir_all(&new_dir)?;
+        let old_exe = old_dir.join("RelocApp.exe");
+        let new_exe = new_dir.join("RelocApp.exe");
+        fs::write(&old_exe, b"old")?;
+        let id = d
+            .save(
+                None,
+                Binding {
+                    name: "RelocApp".into(),
+                    repository: "org/reloc".into(),
+                    mode: InstallMode::Portable,
+                    path: old_exe.clone(),
+                    asset_pattern: Some("RelocApp-*.zip".into()),
+                    skipped_tag: None,
+                    include_prerelease: false,
+                },
+            )
+            .await?;
+
+        // Move executable to a new folder and switch install mode.
+        fs::remove_file(&old_exe)?;
+        fs::write(&new_exe, b"new")?;
+        let moved = ManagedApp::new(
+            "RelocApp".into(),
+            new_exe.clone(),
+            InstallMode::UserInstaller,
+            "org/reloc".into(),
+        )?;
+        let report = Report {
+            app: moved.as_app(),
+            local: Some(crate::version::LocalVersion {
+                raw: "2.3.0".into(),
+                normalized: "2.3.0".into(),
+                source: "test".into(),
+            }),
+            repository: Some("org/reloc".into()),
+            latest: None,
+            status: Status::Scanned,
+            confidence: Confidence::High,
+            matched_asset: None,
+            evidence: vec![],
+            error: None,
+        };
+
+        let (unmatched, removed) = d.integrate(vec![report], vec![], &[])?;
+        assert!(unmatched.is_empty());
+        assert_eq!(removed, 0);
+        let apps = d.store.apps()?;
+        assert_eq!(apps.len(), 1);
+        assert_eq!(apps[0].id, id);
+        assert!(apps[0].verified);
+        assert_eq!(apps[0].executable, new_exe);
+        assert_eq!(apps[0].mode, InstallMode::UserInstaller);
+        assert_eq!(apps[0].last_known_version.as_deref(), Some("2.3.0"));
+        assert_eq!(apps[0].asset_pattern.as_deref(), Some("RelocApp-*.zip"));
+        assert_ne!(d.list().await?[0].report.status, Status::Missing);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn watch_only_apps_are_unaffected_by_missing_local_files() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let d = Desktop::new(
+            AppPaths::new(dir.path()),
+            Arc::new(MemorySecrets::default()),
+        )?;
+        let sub = ManagedApp::subscription("org/watchonly".into(), "v1.0.0".into(), "".into())?;
+        d.store.save(&sub)?;
+        let (_, removed) = d.integrate(vec![], vec![], &[])?;
+        assert_eq!(removed, 0);
+        let rows = d.list().await?;
+        assert_eq!(rows.len(), 1);
+        assert_ne!(rows[0].report.status, Status::Missing);
+        assert!(rows[0].binding.watch.is_some());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn npm_cli_uninstall_pruning_missing_state_and_recovery() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let d = Desktop::new(
+            AppPaths::new(dir.path()),
+            Arc::new(MemorySecrets::default()),
+        )?;
+
+        // 1. Unverified npm CLI (even with empty executable key) is auto-pruned + npm_cache cleared.
+        let unverified_dir = dir.path().join("npm-unverified");
+        fs::create_dir_all(&unverified_dir)?;
+        let mut unverified_cli = ManagedApp::npm(
+            "Demo CLI".into(),
+            "@demo/temp-cli".into(),
+            "npm".into(),
+            PathBuf::new(),
+            unverified_dir.clone(),
+            Some("temp-cli".into()),
+            None,
+            None,
+        )?;
+        unverified_cli.verified = false;
+        d.store.save(&unverified_cli)?;
+        d.store.save_npm_cache(&crate::storage::NpmCacheEntry {
+            pkg_key: "@demo/temp-cli".into(),
+            version: "1.0.0".into(),
+            payload_json: r#"{"version":"1.0.0"}"#.into(),
+            checked_at: updater::now(),
+            problem: None,
+        })?;
+        fs::remove_dir_all(&unverified_dir)?;
+        let (_, removed) = d.integrate(vec![], vec![], &[])?;
+        assert_eq!(removed, 1);
+        assert!(d.store.apps()?.is_empty());
+        assert!(d.store.npm_cache("@demo/temp-cli")?.is_none());
+
+        // 2. Confirmed npm CLI becomes Missing when removed, blocks upgrade, and recovers via scan or rebind.
+        let old_pkg = dir.path().join("npm-old");
+        fs::create_dir_all(&old_pkg)?;
+        fs::write(
+            old_pkg.join("package.json"),
+            r#"{"name":"@demo/kept-cli","version":"1.0.0"}"#,
+        )?;
+        let kept_cli = ManagedApp::npm(
+            "Kept CLI".into(),
+            "@demo/kept-cli".into(),
+            "npm".into(),
+            old_pkg.join("package.json"),
+            old_pkg.clone(),
+            Some("kept-cli".into()),
+            None,
+            None,
+        )?;
+        let kept_id = kept_cli.id.clone();
+        d.store.save(&kept_cli)?;
+        fs::remove_dir_all(&old_pkg)?;
+
+        let (_, removed) = d.integrate(vec![], vec![], &[])?;
+        assert_eq!(removed, 0);
+        let rows = d.list().await?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].report.status, Status::Missing);
+        assert!(d.upgrade_npm(&kept_id, "2.0.0", &|_| {}).await.is_err());
+
+        // Rebind to a new package directory recovers cleanly.
+        let rebind_pkg = dir.path().join("npm-rebind");
+        fs::create_dir_all(&rebind_pkg)?;
+        fs::write(
+            rebind_pkg.join("package.json"),
+            r#"{"name":"@demo/kept-cli","version":"1.5.0"}"#,
+        )?;
+        d.rebind_npm(&kept_id, rebind_pkg.clone())?;
+        let recovered = d.list().await?;
+        assert_ne!(recovered[0].report.status, Status::Missing);
+        assert_eq!(recovered[0].binding.install_path, rebind_pkg);
+
+        // Relocate via scan when moved again to another global root.
+        fs::remove_dir_all(&rebind_pkg)?;
+        let moved_pkg = dir.path().join("npm-moved");
+        fs::create_dir_all(&moved_pkg)?;
+        fs::write(
+            moved_pkg.join("package.json"),
+            r#"{"name":"@demo/kept-cli","version":"1.6.0"}"#,
+        )?;
+        let (_, removed) = d.integrate(
+            vec![],
+            vec![npm::DiscoveredNpmCli {
+                display_name: "Kept CLI".into(),
+                package: "@demo/kept-cli".into(),
+                manager: PackageManager::Pnpm,
+                version: "1.6.0".into(),
+                package_dir: moved_pkg.clone(),
+                executable: moved_pkg.join("package.json"),
+                command: "kept-cli".into(),
+                github_repo: None,
+            }],
+            &[],
+        )?;
+        assert_eq!(removed, 0);
+        let apps = d.store.apps()?;
+        assert_eq!(apps.len(), 1);
+        assert_eq!(apps[0].id, kept_id);
+        assert_eq!(apps[0].install_path, moved_pkg);
+        assert_eq!(apps[0].package_manager.as_deref(), Some("pnpm"));
+        assert_eq!(apps[0].last_known_version.as_deref(), Some("1.6.0"));
         Ok(())
     }
 }

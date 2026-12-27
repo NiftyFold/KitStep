@@ -12,6 +12,7 @@ export const ready = (row: Row) =>
   !!row.report.matched_asset;
 
 export function lastEvent(row: Row, live?: Progress): Progress | undefined {
+  if (row.report.status === "Missing") return;
   if (live) return live;
   const last = row.last_failure;
   return last
@@ -21,6 +22,7 @@ export function lastEvent(row: Row, live?: Progress): Progress | undefined {
 export const failed = (e?: Progress) =>
   e?.stage === "Failed" || e?.stage === "RolledBack";
 export function abnormal(row: Row, event?: Progress) {
+  if (row.report.status === "Missing") return false;
   return (
     failed(lastEvent(row, event)) ||
     (!["Deferred", "Limited", "Unchecked"].includes(row.check_state) &&
@@ -55,7 +57,7 @@ export function matches(row: Row, event: Progress | undefined, tab: number) {
     case 1:
       return discovered(row);
     case 2:
-      return !row.binding.verified;
+      return row.report.status !== "Missing" && !row.binding.verified;
     case 3:
       return (
         !abnormal(row, event) &&
@@ -153,15 +155,17 @@ export function summary(events: Progress[], name?: string) {
   return parts.join(" · ");
 }
 
+export const selectableRow = (row: Row) =>
+  !row.binding.watch && row.report.status !== "Missing";
 export function selection(rows: Row[], ids: string[], updates: Row[]) {
   const picked = rows.filter(
-    (r) => !r.binding.watch && ids.includes(r.binding.id),
+    (r) => selectableRow(r) && ids.includes(r.binding.id),
   );
   return {
     picked,
     targets: picked.length
       ? picked.filter(ready)
-      : updates.filter((r) => !r.binding.watch),
+      : updates.filter(selectableRow),
     unverified: picked.filter((r) => !r.binding.verified),
   };
 }
@@ -175,6 +179,7 @@ export function totals(rows: Row[]) {
     found = 0,
     updates = 0;
   for (const r of rows) {
+    if (r.report.status === "Missing") continue;
     if (held(r) || r.check_state === "Unchecked") {
       pending++;
       continue;
@@ -189,6 +194,19 @@ export function totals(rows: Row[]) {
     if (ready(r)) updates++;
   }
   return { checked, cached, failed, pending, found, updates };
+}
+export function scanSummary(added: number, removed: number, errors: number) {
+  const cleanup = removed ? "，已自动清理 " + removed + " 款已卸载项" : "";
+  if (errors)
+    return (
+      (added > 0 ? "已添加 " + added + " 款软件，" : "") +
+      errors +
+      " 款候选软件暂时无法核对，请稍后重新扫描" +
+      cleanup
+    );
+  return added > 0
+    ? "已添加 " + added + " 款软件，请核对 GitHub 仓库" + cleanup
+    : "扫描完成" + (cleanup || "，未发现新的匹配软件");
 }
 export function checkSummary(rows: Row[], paused = false, available?: number) {
   const { checked, cached, failed, pending, found } = totals(rows);

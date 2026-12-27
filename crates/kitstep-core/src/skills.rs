@@ -147,6 +147,7 @@ pub enum SkillSource {
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum SkillStatus {
+    Missing,
     Local,
     UpToDate,
     UpdateAvailable,
@@ -846,7 +847,9 @@ pub fn scan_roots(
             let prev = existing_by_id.get(id.as_str()).copied();
             let (local_fp, current_files) = compute_fingerprint(&canonical).unwrap_or_default();
 
-            let source = if let Some((repo_root, subpath)) = find_git_root(&canonical) {
+            let source = if let Some(SkillSource::ManualGithub { .. }) = prev.map(|p| &p.source) {
+                prev.unwrap().source.clone()
+            } else if let Some((repo_root, subpath)) = find_git_root(&canonical) {
                 let (remote_url, branch, head_commit, github_repo) = git_repo_cache
                     .entry(repo_root.clone())
                     .or_insert_with(|| {
@@ -880,8 +883,6 @@ pub fn scan_roots(
                     subpath: lock.subpath.clone(),
                     tracked_ref: lock.tracked_ref.clone(),
                 }
-            } else if let Some(SkillSource::ManualGithub { .. }) = prev.map(|p| &p.source) {
-                prev.unwrap().source.clone()
             } else {
                 SkillSource::Local
             };
@@ -938,9 +939,8 @@ pub fn scan_and_persist(store: &StateStore) -> Result<SkillScanResult> {
     let lockfiles = load_lockfiles(&root_paths);
     let existing = store.skills()?;
     let scanned = scan_roots(&roots, &existing, &lockfiles);
-    let keep_ids: Vec<String> = scanned.iter().map(|s| s.id.clone()).collect();
     store.save_skills(&scanned)?;
-    store.delete_missing_skills(&keep_ids)?;
+    store.delete_missing_skills(&scanned.iter().map(|s| s.id.clone()).collect::<Vec<_>>())?;
     Ok(SkillScanResult {
         skills: list_views(store)?,
         discovered_roots: presets,
@@ -968,11 +968,20 @@ pub fn list_views(store: &StateStore) -> Result<Vec<SkillView>> {
     let skills = store.skills()?;
     let mut views = Vec::with_capacity(skills.len());
     for s in skills {
-        let check = store.skill_check(&s.id)?;
+        let missing = !s.canonical_path.is_dir();
+        let check = if missing {
+            None
+        } else {
+            store.skill_check(&s.id)?
+        };
         let shared_symlink = s.entries.len() > 1 || s.entries.iter().any(|e| e.is_symlink);
-        let default_status = match s.source {
-            SkillSource::Local => SkillStatus::Local,
-            _ => SkillStatus::UpToDate,
+        let default_status = if missing {
+            SkillStatus::Missing
+        } else {
+            match s.source {
+                SkillSource::Local => SkillStatus::Local,
+                _ => SkillStatus::UpToDate,
+            }
         };
         let (
             status,
@@ -1093,6 +1102,7 @@ pub async fn check_skill(
     skill_id: &str,
 ) -> Result<SkillCheckRecord> {
     let mut skill = store.skill(skill_id)?.context("找不到该技能")?;
+    ensure!(skill.canonical_path.is_dir(), "未找到技能目录，请重新扫描");
     let now = updater::now();
     let rec = match skill.source.clone() {
         SkillSource::Local => SkillCheckRecord {
@@ -1422,7 +1432,7 @@ fn save_and_return(store: &StateStore, rec: SkillCheckRecord) -> Result<SkillChe
 
 pub async fn check_all(store: &StateStore, github: &GitHubReleaseSource) -> Result<Vec<SkillView>> {
     for skill in store.skills()? {
-        if matches!(skill.source, SkillSource::Local) {
+        if matches!(skill.source, SkillSource::Local) || !skill.canonical_path.is_dir() {
             continue;
         }
         let _ = check_skill(store, github, &skill.id).await;
@@ -1720,6 +1730,7 @@ pub async fn update_skill(
     force_with_backup: bool,
 ) -> Result<SkillUpdateResult> {
     let mut skill = store.skill(skill_id)?.context("找不到该技能")?;
+    ensure!(skill.canonical_path.is_dir(), "未找到技能目录，请重新扫描");
     let check = store.skill_check(skill_id)?;
     let has_local_mod = check
         .as_ref()
@@ -2162,6 +2173,82 @@ mod tests {
                 .await
                 .is_err()
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn deleted_skill_prunes_local_keeps_manual_binding_and_recovers() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let paths = AppPaths::new(dir.path().join("home"));
+        let store = StateStore::open(&paths)?;
+        let root = dir.path().join("custom-skills");
+        let local_dir = root.join("local-skill");
+        let manual_dir = root.join("manual-skill");
+        fs::create_dir_all(&local_dir)?;
+        fs::create_dir_all(&manual_dir)?;
+        fs::write(local_dir.join("SKILL.md"), "# Local Skill\nlocal desc")?;
+        fs::write(manual_dir.join("SKILL.md"), "# Manual Skill\nmanual desc")?;
+
+        let mut settings = store.settings()?;
+        settings.skill_custom_dirs = vec![root.clone()];
+        settings.skill_presets_disabled =
+            preset_dirs(&settings).into_iter().map(|p| p.id).collect();
+        store.set_settings(&settings)?;
+
+        let first = scan_and_persist(&store)?;
+        assert_eq!(first.skills.len(), 2);
+        let manual_id = first
+            .skills
+            .iter()
+            .find(|s| s.name == "Manual Skill")
+            .unwrap()
+            .id
+            .clone();
+
+        // Bind a manual GitHub source to manual-skill.
+        let mut manual_rec = store.skill(&manual_id)?.unwrap();
+        manual_rec.source = SkillSource::ManualGithub {
+            github_repo: "org/skills-repo".into(),
+            git_ref: "main".into(),
+            subpath: "manual-skill".into(),
+            tracked_ref: Some("abc1234".into()),
+        };
+        store.save_skill(&manual_rec)?;
+
+        // Delete both directories from disk and rescan.
+        fs::remove_dir_all(&local_dir)?;
+        fs::remove_dir_all(&manual_dir)?;
+        let after_delete = scan_and_persist(&store)?;
+        assert_eq!(after_delete.skills.len(), 1);
+        assert_eq!(after_delete.skills[0].id, manual_id);
+        assert_eq!(after_delete.skills[0].status, SkillStatus::Missing);
+        assert!(matches!(
+            after_delete.skills[0].source,
+            SkillSource::ManualGithub { .. }
+        ));
+        assert!(
+            update_skill(&paths, &store, &manual_id, false)
+                .await
+                .is_err()
+        );
+
+        // Restoring the manual skill directory and rescanning restores its bound source & normal status.
+        fs::create_dir_all(&manual_dir)?;
+        fs::write(manual_dir.join("SKILL.md"), "# Manual Skill\nrestored")?;
+        let restored = scan_and_persist(&store)?;
+        assert_eq!(restored.skills.len(), 1);
+        assert_eq!(restored.skills[0].status, SkillStatus::UpToDate);
+        assert!(matches!(
+            restored.skills[0].source,
+            SkillSource::ManualGithub { .. }
+        ));
+        // Removing a restored skill via remove_missing_skill is rejected.
+        assert!(store.remove_missing_skill(&manual_id).is_err());
+
+        // Deleting again allows explicit one-click removal via remove_missing_skill.
+        fs::remove_dir_all(&manual_dir)?;
+        store.remove_missing_skill(&manual_id)?;
+        assert!(list_views(&store)?.is_empty());
         Ok(())
     }
 }

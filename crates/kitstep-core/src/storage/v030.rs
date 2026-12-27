@@ -28,6 +28,7 @@ impl StateStore {
             ("npm_package", "TEXT"),
             ("package_manager", "TEXT"),
             ("cli_command", "TEXT"),
+            ("user_bound", "INTEGER NOT NULL DEFAULT 0"),
         ];
         for (name, spec) in cols {
             let exists: bool = tx.query_row(
@@ -274,10 +275,24 @@ impl StateStore {
         };
         for id in existing {
             if !keep_ids.contains(&id) {
-                tx.execute("DELETE FROM skills WHERE id=?", [&id])?;
+                tx.execute("DELETE FROM skills WHERE id=? AND json_extract(source_json,'$.kind') != 'manual_github'", [&id])?;
                 tx.execute("DELETE FROM skill_checks WHERE skill_id=?", [&id])?;
             }
         }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn remove_missing_skill(&self, id: &str) -> Result<()> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        let path: String =
+            tx.query_row("SELECT canonical_path FROM skills WHERE id=?", [id], |r| {
+                r.get(0)
+            })?;
+        ensure!(!Path::new(&path).is_dir(), "技能目录已恢复，请重新扫描");
+        tx.execute("DELETE FROM skill_checks WHERE skill_id=?", [id])?;
+        tx.execute("DELETE FROM skills WHERE id=?", [id])?;
         tx.commit()?;
         Ok(())
     }

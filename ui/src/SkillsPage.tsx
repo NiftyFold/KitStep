@@ -26,6 +26,7 @@ import { Overlay } from "./overlays";
 import { formatLocalPath, size } from "./state";
 
 export const SKILL_STATUS_LABELS: Record<SkillStatus, string> = {
+  Missing: "目录已移除",
   Local: "本地技能",
   UpToDate: "已最新",
   UpdateAvailable: "有更新",
@@ -169,6 +170,29 @@ export function SkillDrawer({
     skill.source.kind !== "local" &&
     (skill.status === "UpdateAvailable" || isModified);
 
+  if (skill.status === "Missing") {
+    return (
+      <Overlay drawer title={skill.name} {...{ closing, phaseClass, onTransitionEnd, onClose }}>
+        <div className="drawerbody">
+          <span className="status"><i />目录已移除</span>
+          <p className="my-4">
+            {skill.source.kind === "manual_github"
+              ? "已保留手动绑定的来源。恢复目录后重新扫描，或从列表移除这项技能。"
+              : "本地技能目录已不存在。重新扫描技能目录可自动清理，或直接从列表移除。"}
+          </p>
+          <code>{formatLocalPath(skill.canonical_path)}</code>
+          <div className="actions my-5">
+            <button disabled={disabled} onClick={() => run("移除技能", async () => {
+              await api.removeMissingSkill(skill.id);
+              onClose();
+              await onUpdated();
+              return "已从列表移除技能";
+            })}>从列表移除</button>
+          </div>
+        </div>
+      </Overlay>
+    );
+  }
   const handleBind = (e: React.FormEvent) => {
     e.preventDefault();
     if (!githubUrl.trim()) return;
@@ -534,7 +558,7 @@ export function SkillsPage({
           {busy === "扫描技能目录" ? "扫描中…" : "扫描技能目录"}
         </button>
         <button
-          disabled={disabled || !skills.some((s) => s.source.kind !== "local")}
+          disabled={disabled || !skills.some((s) => s.status !== "Missing" && s.source.kind !== "local")}
           aria-busy={busy === "检查技能更新" || undefined}
           onClick={() =>
             run("检查技能更新", async () => {
@@ -745,6 +769,22 @@ export function SkillsPage({
                   {SKILL_STATUS_LABELS[s.status]}
                 </span>
                 <div className="actions">
+                  {s.status === "Missing" && (
+                    <button
+                      className="small"
+                      disabled={disabled}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void run("移除技能", async () => {
+                          await api.removeMissingSkill(s.id);
+                          await onRefresh();
+                          return "已从列表移除技能";
+                        });
+                      }}
+                    >
+                      移除
+                    </button>
+                  )}
                   {s.status === "UpdateAvailable" &&
                     s.local_modified.length === 0 && (
                       <button
