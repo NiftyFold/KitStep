@@ -238,6 +238,7 @@ impl<'a> Engine<'a> {
                     attempt.error("安装包跳转来源异常，请手动核对发布页")
                 }
             }))
+            .connect_timeout(Duration::from_secs(15))
             .timeout(Duration::from_secs(600))
             .user_agent(concat!("KitStep/", env!("CARGO_PKG_VERSION")))
             .build()?;

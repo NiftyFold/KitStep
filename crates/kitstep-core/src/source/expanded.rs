@@ -388,8 +388,10 @@ impl GitHubReleaseSource {
             }
             Ok(None) => Ok(None),
             Err(e)
-                if matches!(e.as_str(), DEFERRED | PAUSED)
-                    && self.read_limit()?.web_retry_at.is_none() =>
+                if matches!(
+                    e.as_str(),
+                    DEFERRED | PAUSED | OFFLINE | TIMEOUT | UNAVAILABLE
+                ) && self.read_limit()?.web_retry_at.is_none() =>
             {
                 let Some(tag) = self.probe(repo).await? else {
                     return Err(e);

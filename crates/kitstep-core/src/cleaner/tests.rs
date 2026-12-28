@@ -532,3 +532,48 @@ fn file_symlink_cannot_replace_an_install_package() {
     assert_eq!(result.skipped[0].reason, LINK);
     assert!(real.exists() && package.is_symlink());
 }
+
+#[test]
+fn installer_rows_keep_each_known_version_and_only_match_unambiguous_apps() {
+    let mut s = Sandbox::new();
+    s.app("Elsewhere/AntigravityApp", "Antigravity 2.43.1");
+    s.ctx.apps[0].version = normalize("2.43.1");
+    s.app("Elsewhere/Cherry", "Cherry Studio");
+    s.app("Elsewhere/Orca", "Orca");
+    s.app("Elsewhere/CloudMusic", "网易云音乐");
+    for path in [
+        "Local/antigravity-updater/installer.exe",
+        "Local/orca-updater/installer.exe",
+        "Local/Netease/CloudMusic/Update/orpheus_install.exe",
+        "Local/cherry-studio-updater/pending/Cherry-Studio-1.9.13-x64-setup.exe",
+        "Local/relocated/Cherry-Studio-1.9.13-x64-setup.exe",
+    ] {
+        s.file(path, 11, 10);
+    }
+    let items = s.scan(true);
+    assert_eq!(items.len(), 5);
+    for item in items {
+        let version = if item.app.starts_with("Antigravity") {
+            "2.43.1"
+        } else {
+            "2.0.0"
+        };
+        assert_eq!(item.installed_version.as_deref(), Some(version), "{item:?}");
+        if label(&item.path).starts_with("Cherry-") {
+            assert_eq!(item.package_version.as_deref(), Some("1.9.13"));
+            if item.kind == Kind::Download {
+                assert_eq!(item.relation, Relation::Older);
+                assert_eq!(item.tier, Tier::Review);
+            }
+        } else {
+            assert!(item.package_version.is_none());
+        }
+    }
+    s.app("Other/Cherry", "Cherry Studio");
+    assert!(
+        s.scan(true)
+            .iter()
+            .filter(|item| item.kind == Kind::Download)
+            .all(|item| item.installed_version.is_none())
+    );
+}

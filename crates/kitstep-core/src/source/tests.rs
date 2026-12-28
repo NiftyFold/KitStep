@@ -994,8 +994,27 @@ async fn smart_cache_bypass_on_settings_web_toggle_and_failure() {
 
 #[tokio::test]
 async fn self_update_falls_back_to_public_web_when_rest_quota_exhausted() {
+    check_self_fallback(None).await;
+}
+
+#[tokio::test]
+async fn self_update_recovers_from_connection_loss_and_transient_rest_errors() {
+    for response in [
+        "",
+        "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\n{",
+    ] {
+        check_self_fallback(Some(response)).await;
+    }
+}
+
+async fn check_self_fallback(rest: Option<&'static str>) {
     let f = Fixture::new(0);
-    let s = exhausted(&f);
+    let s = if rest.is_some() {
+        f.source("test-only")
+    } else {
+        exhausted(&f)
+    };
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let base = format!("http://{addr}");
@@ -1010,11 +1029,27 @@ async fn self_update_falls_back_to_public_web_when_rest_quota_exhausted() {
     );
     let server = std::thread::spawn(move || {
         use std::io::{Read, Write};
+        if let Some(response) = rest {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut request = String::new();
+            let mut input = BufReader::new(&socket);
+            while !request.ends_with("\r\n\r\n") {
+                assert!(input.read_line(&mut request).unwrap() > 0);
+            }
+            assert!(request.starts_with("GET /repos/niftyfold/kitstep/releases/latest "));
+            assert!(
+                request
+                    .to_lowercase()
+                    .contains("authorization: bearer test-only")
+            );
+            socket.write_all(response.as_bytes()).unwrap();
+        }
         for step in 0..2 {
             let (mut sock, _) = listener.accept().unwrap();
             let mut buf = [0u8; 4096];
             let n = sock.read(&mut buf).unwrap();
             let req = String::from_utf8_lossy(&buf[..n]);
+            assert!(!req.to_lowercase().contains("authorization:"));
             if step == 0 {
                 assert!(req.starts_with("HEAD /NiftyFold/KitStep/releases/latest "));
                 write!(

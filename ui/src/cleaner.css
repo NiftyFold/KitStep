@@ -66,9 +66,6 @@
   background: var(--primary);
   transition: width 0.3s;
 }
-.cleaner .clean-group {
-  margin: 0;
-}
 .clean-foot {
   padding: 4px 2px;
   color: var(--muted);
@@ -87,16 +84,125 @@
   height: 17px;
   flex: none;
 }
-.clean-summary,
 .clean-receipt {
   padding: 15px 20px;
 }
+/* Give the sticky surface the entire scrollport, including both gutters. */
+main:has(> .cleaner) {
+  padding-top: 0;
+  padding-inline: 0;
+  --clean-width: min(var(--content-width), 100% - 2 * var(--content-gutter));
+}
+main:has(> .cleaner) > header {
+  margin-top: var(--content-inset);
+}
+.cleaner .clean-group {
+  margin-block: 0;
+}
+main > .cleaner {
+  width: 100%;
+}
+main:has(> .cleaner) > header,
+.cleaner > :not(.clean-sticky),
 .clean-summary {
+  width: var(--clean-width);
+  margin-inline: auto;
+}
+.clean-sticky {
   position: sticky;
   top: 0;
-  z-index: 1;
+  z-index: 2;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+  box-shadow: var(--shadow);
+}
+.clean-summary {
+  padding-block: 11px;
   gap: clamp(20px, 4vw, 58px);
 }
+.clean-drives {
+  --drive-blue: #3972ed;
+  --drive-teal: #12a58a;
+  --drive-gold: #e69b2c;
+  --drive-purple: #9272d6;
+  display: flex;
+  align-items: center;
+  padding: 12px 20px;
+  gap: clamp(20px, 3vw, 44px);
+  font-variant-numeric: tabular-nums;
+}
+[data-theme="dark"] .clean-drives {
+  --drive-blue: #79a5ff;
+  --drive-teal: #45cfb4;
+  --drive-gold: #f7b955;
+  --drive-purple: #bc9bff;
+}
+.drive-ring {
+  position: relative;
+  width: 108px;
+  height: 108px;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+.drive-ring svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  transform: rotate(-90deg);
+  fill: none;
+  stroke-width: 9;
+}
+.drive-ring strong {
+  font-size: 13px;
+  letter-spacing: -0.3px;
+}
+.drive-overview {
+  flex: 1;
+  min-width: 0;
+}
+.drive-overview > .between {
+  margin-bottom: 5px;
+  font-size: 14px;
+}
+.drive-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(254px, 1fr));
+  max-height: 78px;
+  gap: 4px 12px;
+  overflow-y: auto;
+}
+.drive-overview button {
+  min-height: 32px;
+  padding: 4px 10px;
+  border: 1px solid transparent;
+  box-shadow: none;
+  background: var(--rail);
+}
+.drive-overview button[aria-pressed="true"] {
+  color: var(--blue);
+  background: var(--tint);
+  border-color: color-mix(in srgb, var(--blue) 32%, transparent);
+}
+.drive-overview button:hover:not(:disabled) {
+  border-color: var(--blue);
+}
+.drive-list button {
+  justify-content: flex-start;
+  gap: 10px;
+}
+.drive-list i {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+}
+.drive-list small {
+  margin-left: auto;
+}
+
 .clean-summary button,
 .clean-heading b {
   margin-left: auto;

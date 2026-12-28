@@ -1,5 +1,8 @@
 mod expanded;
 mod limits;
+#[cfg(any(windows, test))]
+mod proxy;
+
 use crate::storage::{ProxyMode, StateStore};
 use async_trait::async_trait;
 pub use limits::Quota;
@@ -15,6 +18,10 @@ use std::{
     time::Duration,
 };
 use tokio::sync::OnceCell;
+
+const OFFLINE: &str = "无法连接 GitHub，请检查网络或代理设置";
+const TIMEOUT: &str = "读取 GitHub 数据超时";
+const UNAVAILABLE: &str = "GitHub 服务暂时不可用，请稍后重试";
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Asset {
@@ -173,18 +180,18 @@ impl GitHubReleaseSource {
             headers.insert(header::AUTHORIZATION, auth);
             scope = format!("auth-{:x}", Sha256::digest(t.trim().as_bytes()));
         }
-        let builder = |secs| -> Result<reqwest::ClientBuilder, String> {
+        let builder = || -> Result<reqwest::ClientBuilder, String> {
             Ok(with_proxy(Client::builder(), proxy)?
                 .user_agent(concat!("KitStep/", env!("CARGO_PKG_VERSION")))
                 .redirect(reqwest::redirect::Policy::none())
-                .connect_timeout(Duration::from_secs(4))
-                .timeout(Duration::from_secs(secs)))
+                .connect_timeout(Duration::from_secs(10))
+                .timeout(Duration::from_secs(15)))
         };
-        let client = builder(15)?
+        let client = builder()?
             .default_headers(headers)
             .build()
             .map_err(|_| "无法建立 GitHub 连接")?;
-        let web = builder(6)?.build().map_err(|_| "无法建立网页连接")?;
+        let web = builder()?.build().map_err(|_| "无法建立网页连接")?;
         let requests = cache.as_ref().map(|db| db.1.clone()).unwrap_or_default();
         Ok(Self {
             cache,
@@ -566,10 +573,7 @@ impl GitHubReleaseSource {
         if let Some(tag) = etag.filter(|t| !t.is_empty()) {
             request = request.header(header::IF_NONE_MATCH, tag);
         }
-        let mut response = request
-            .send()
-            .await
-            .map_err(|_| "无法连接 GitHub，请检查网络或代理设置")?;
+        let mut response = request.send().await.map_err(|_| OFFLINE)?;
         let status = response.status();
         let headers = response.headers().clone();
         // Honor a stop signal even if the error body is truncated or never arrives.
@@ -587,7 +591,7 @@ impl GitHubReleaseSource {
             early.clone()?;
         }
         let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|_| "读取 GitHub 数据超时")? {
+        while let Some(chunk) = response.chunk().await.map_err(|_| TIMEOUT)? {
             if bytes.len() + chunk.len() > 16 * 1024 * 1024 {
                 return Err("GitHub 返回的数据过大".into());
             }
@@ -616,6 +620,7 @@ impl GitHubReleaseSource {
                 status.as_u16()
             )),
             StatusCode::OK => Ok(Some((tag, Some(bytes)))),
+            s if s.is_server_error() || s == StatusCode::REQUEST_TIMEOUT => Err(UNAVAILABLE.into()),
             _ => Err(format!("GitHub 返回 {}，请稍后重试", status.as_u16())),
         }
     }
@@ -626,6 +631,9 @@ pub(crate) fn with_proxy(
     mode: &ProxyMode,
 ) -> Result<reqwest::ClientBuilder, String> {
     Ok(match mode {
+        #[cfg(windows)]
+        ProxyMode::System => proxy::system(builder)?,
+        #[cfg(not(windows))]
         ProxyMode::System => builder,
         ProxyMode::Direct => builder.no_proxy(),
         ProxyMode::Custom(url) => {

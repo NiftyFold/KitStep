@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { JSDOM } from "jsdom";
@@ -215,4 +216,133 @@ test("skip is saved only after second confirmation and never remembers permanent
   await click(submit);
   assert.equal(q('[role="dialog"]'), null);
   assert.equal(db.calls.filter((c) => c[0] === "clean_selected").length, 2);
+});
+
+test("single disk is a complete ring and sticky surface contains only actions and totals", async (t) => {
+  await render(t);
+  await click(start);
+  const ring = q(".drive-ring");
+  assert.equal(ring.querySelectorAll("circle").length, 2);
+  assert.equal(
+    ring.querySelector("circle:last-child").getAttribute("stroke-dasharray"),
+    null,
+  );
+  assert.match(ring.textContent, /60.0 MB总残留/);
+  assert.match(q(".drive-list").textContent, /D 盘60.0 MB \(100%\)3 项/);
+  assert.match(
+    q(".drive-list button").title,
+    /可安心清理 10.0 MB · 需确认留存 20.0 MB · 使用中 30.0 MB/,
+  );
+  assert.ok(q(".cleaner > .clean-sticky > .clean-summary > button"));
+  assert.equal(q(".clean-sticky .drive-ring"), null);
+  const css = readFileSync(
+    new URL("../src/cleaner.css", import.meta.url),
+    "utf8",
+  );
+  const sticky = css.match(/\.clean-sticky\s*\{([^}]+)\}/)[1];
+  assert.match(sticky, /position: sticky;/);
+  assert.match(sticky, /top: 0;/);
+  assert.match(sticky, /background: var\(--surface\);/);
+  assert.match(
+    css,
+    /main:has\(> \.cleaner\)\s*\{\s*padding-top: 0;\s*padding-inline: 0;/,
+  );
+  assert.match(css, /main > \.cleaner\s*\{\s*width: 100%;/);
+});
+
+test("disk filters scope select-all, totals and cleanup, then recompute after cleanup and ignore", async (t) => {
+  const db = await render(t);
+  db.scan = () => [
+    { ...rows[0], path: "c:\\Temp\\installer.exe", bytes: 3000000000 },
+    { ...rows[0], id: "other", path: "D:/Temp/other.exe", bytes: 2000000000 },
+    { ...rows[1], path: "\\\\?\\C:\\Temp\\review.exe", bytes: 1000000000 },
+    { ...rows[2], path: "\\\\server\\share\\file.exe", bytes: 2000000000 },
+  ];
+  await click(start);
+  const legend = ".drive-list button";
+  assert.equal(document.querySelectorAll(legend).length, 3);
+  assert.match(q(legend).textContent, /C 盘4.00 GB \(50%\)2 项/);
+  assert.match(q(".drive-list").textContent, /其他位置/);
+  assert.equal(
+    q(".drive-ring circle:nth-child(2)").getAttribute("stroke-dasharray"),
+    "50 100",
+  );
+  assert.equal(
+    q(".drive-ring circle:nth-child(3)").getAttribute("stroke-dashoffset"),
+    "-50",
+  );
+  await click(legend);
+  assert.equal(document.querySelectorAll(".clean-row").length, 2);
+  assert.match(q(clean).textContent, /C 盘 · 清理已选 · 3.00 GB/);
+  await click(".safe .clean-heading input");
+  assert.equal(q(clean).disabled, true);
+  await click(legend);
+  assert.equal(document.querySelectorAll(".clean-row").length, 4);
+  assert.match(q(clean).textContent, /2.00 GB/);
+  await click(legend);
+  await click(".safe .clean-heading input");
+  await click(".drive-overview .between button");
+  assert.match(q(clean).textContent, /5.00 GB/);
+  await click(legend);
+  await click(clean);
+  await click(submit);
+  assert.deepEqual(db.calls.find(([cmd]) => cmd === "clean_selected")[1].ids, [
+    "safe",
+  ]);
+  assert.match(q(".drive-ring").textContent, /5.00 GB/);
+  assert.match(q(".drive-list").textContent, /C 盘1.00 GB \(20%\)1 项/);
+  await click(".review .clean-actions button:last-child");
+  assert.match(q(".drive-ring").textContent, /4.00 GB/);
+  assert.doesNotMatch(q(".drive-list").textContent, /C 盘/);
+  assert.equal(document.querySelectorAll(".clean-row").length, 2);
+});
+
+test("installer comparison keeps the known side in the row even without a matching version", async (t) => {
+  const db = await render(t);
+  db.scan = () => [
+    {
+      ...rows[0],
+      path: "C:\\orca-updater\\installer.exe",
+      package_version: null,
+      relation: "unknown",
+    },
+    {
+      ...rows[1],
+      app: "Cherry Studio",
+      path: "D:\\Cherry-Studio-1.9.13-x64-setup.exe",
+      package_version: "1.9.13",
+      installed_version: null,
+      relation: "unknown",
+    },
+  ];
+  await click(start);
+  assert.match(
+    q(".safe .clean-version").textContent,
+    /包版本未识别 · 本机已装 1.4.0/,
+  );
+  assert.match(
+    q(".review .clean-version").textContent,
+    /安装包 1.9.13 · 本机版本未识别/,
+  );
+});
+
+test("drive totals use byte counts and allocate rounding without inventing space", async () => {
+  const { distribution } = await vite.ssrLoadModule("/src/cleanerDrives.tsx");
+  const result = distribution(
+    ["C", "D", "E"].map((drive) => ({
+      path: drive + ":/cache/setup.exe",
+      bytes: 1,
+      tier: "safe",
+    })),
+  );
+  assert.equal(result.total, 3);
+  assert.deepEqual(
+    result.segments.map((s) => s.percent),
+    [34, 33, 33],
+  );
+  assert.equal(
+    distribution([{ path: "C:/temp/empty.exe", bytes: 0, tier: "locked" }])
+      .segments[0].share,
+    0,
+  );
 });

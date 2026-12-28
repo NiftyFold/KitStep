@@ -2,7 +2,7 @@ import {
   confirmPermanentDelete,
   setPermanentReminder,
 } from "./cleanerPreference";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -20,7 +20,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { Overlay } from "./overlays";
-import { size } from "./state";
+import { DriveChart, distribution, driveOf, format } from "./cleanerDrives";
 
 const labels = {
   safe: "可安心清理",
@@ -62,8 +62,6 @@ type Receipt = {
   bytes: number;
   skipped: { path: string; reason: string }[];
 };
-const format = (bytes: number) =>
-  bytes >= 1e9 ? (bytes / 1e9).toFixed(2) + " GB" : size(bytes);
 const sum = (items: Item[]) =>
   format(items.reduce((total, item) => total + item.bytes, 0));
 const date = (seconds: number) =>
@@ -212,8 +210,16 @@ export function CleanerPage({ active = true }: { active?: boolean }) {
   const [busy, setBusy] = useState(false);
   const [copied, copy] = useState(false);
   const scanning = useRef(false);
-  const selected =
-    items?.filter((i) => i.tier !== "locked" && picked.includes(i.id)) ?? [];
+  const [drive, chooseDrive] = useState("");
+  const data = useMemo(() => distribution(items ?? []), [items]);
+  const activeDrive = data.segments.some((d) => d.name === drive) ? drive : "";
+  const visible = (items ?? []).filter(
+    (i) => !activeDrive || driveOf(i.path) === activeDrive,
+  );
+  // A disk filter also scopes the confirmation dialog and the cleanup request.
+  const selected = visible.filter(
+    (i) => i.tier !== "locked" && picked.includes(i.id),
+  );
   const disabled = busy || !!progress;
   const close = () => {
     show(null);
@@ -254,6 +260,7 @@ export function CleanerPage({ active = true }: { active?: boolean }) {
     }
   }
   async function scan() {
+    chooseDrive("");
     setItems(null);
     pick([]);
     setReceipt(null);
@@ -475,29 +482,41 @@ export function CleanerPage({ active = true }: { active?: boolean }) {
         </div>
       ) : (
         <>
-          <div className="panel clean-summary">
-            {(["safe", "review"] as Tier[]).map((t) => {
-              const group = items.filter((i) => i.tier === t);
-              return (
-                <div className={t} key={t}>
-                  <span>{labels[t]}</span>
-                  <strong>
-                    {sum(group)} <small>· {group.length} 项</small>
-                  </strong>
-                </div>
-              );
-            })}
-            <button
-              className="primary"
-              disabled={disabled || !selected.length}
-              onClick={() => show("confirm")}
-            >
-              <BrushCleaning />
-              {busy ? "正在处理" : "清理已选 · " + sum(selected)}
-            </button>
+          <DriveChart
+            data={data}
+            active={activeDrive}
+            choose={chooseDrive}
+            disabled={disabled}
+          />
+          <div className="clean-sticky">
+            <div className="clean-summary">
+              {(["safe", "review"] as Tier[]).map((t) => {
+                const group = visible.filter((i) => i.tier === t);
+                return (
+                  <div className={t} key={t}>
+                    <span>{labels[t]}</span>
+                    <strong>
+                      {sum(group)} <small>· {group.length} 项</small>
+                    </strong>
+                  </div>
+                );
+              })}
+              <button
+                className="primary"
+                disabled={disabled || !selected.length}
+                onClick={() => show("confirm")}
+              >
+                <BrushCleaning />
+                {busy
+                  ? "正在处理"
+                  : (activeDrive ? activeDrive + " · " : "") +
+                    "清理已选 · " +
+                    sum(selected)}
+              </button>
+            </div>
           </div>
           {(Object.keys(labels) as Tier[]).map((t) => {
-            const group = items
+            const group = visible
               .filter((i) => i.tier === t)
               .sort((a, b) => b.bytes - a.bytes);
             if (!group.length) return null;

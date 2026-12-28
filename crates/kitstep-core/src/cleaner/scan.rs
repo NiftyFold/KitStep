@@ -177,10 +177,15 @@ impl ContextData {
             return matches.min_by_key(|a| &a.version);
         }
         let k = key(name);
-        let mut named = self
-            .apps
-            .iter()
-            .filter(|a| key(&a.name) == k || key(label(&a.root)) == k);
+        // Some uninstall entries include the DisplayVersion in DisplayName.
+        // Only strip a suffix that agrees with that record's version.
+        let mut named = self.apps.iter().filter(|a| {
+            key(&a.name) == k
+                || key(label(&a.root)) == k
+                || a.name.rsplit_once(' ').is_some_and(|(base, suffix)| {
+                    a.version.is_some() && valid(suffix) == a.version && key(base) == k
+                })
+        });
         let first = named.next()?;
         named
             .all(|a| norm(&a.root) == norm(&first.root) && a.version == first.version)
@@ -577,7 +582,21 @@ impl Scan<'_> {
         } else {
             package_version(path, kind, &ctx.folders)
         };
-        let relation = match (&package, &installed) {
+        // A downloaded filename can identify the app for display, but must
+        // never authorize cleanup or change the safety classification.
+        let display_version = installed.clone().or_else(|| {
+            if !matches!(kind, Kind::Download | Kind::Possible) {
+                return None;
+            }
+            let stem = path.file_stem()?.to_str()?;
+            static COMPOUND: LazyLock<regex::Regex> = LazyLock::new(|| {
+                regex::Regex::new(r"(?i)^(.+?)[ _.\-]+v?\d+(?:\.\d+){1,3}(?:$|[ _.\-])").unwrap()
+            });
+            let captures = COMPOUND.captures(stem)?;
+            ctx.owner(owner, &captures[1])
+                .and_then(|app| ctx.installed(app))
+        });
+        let relation = match (&package, &display_version) {
             (Some(v), Some(active)) => match v.cmp(active) {
                 std::cmp::Ordering::Less => Relation::Older,
                 std::cmp::Ordering::Equal => Relation::Same,
@@ -637,7 +656,7 @@ impl Scan<'_> {
             icon,
             stamp,
             owner: owner.into(),
-            installed_version: installed.as_ref().map(ToString::to_string),
+            installed_version: display_version.map(|v| v.to_string()),
             package_version: package.map(|v| v.to_string()),
             relation,
             installed,
