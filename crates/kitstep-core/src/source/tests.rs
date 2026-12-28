@@ -14,6 +14,10 @@ use std::{
 
 #[derive(Default)]
 struct Network {
+    pause: Option<(
+        tokio::sync::oneshot::Sender<()>,
+        std::sync::mpsc::Receiver<()>,
+    )>,
     source_only: bool,
     web: usize,
     expanded: usize,
@@ -78,6 +82,10 @@ impl Fixture {
                     break;
                 }
                 let mut net = state.lock().unwrap();
+                if let Some((started, resume)) = net.pause.take() {
+                    let _ = started.send(());
+                    let _ = resume.recv_timeout(std::time::Duration::from_secs(10));
+                }
                 let auth = lines
                     .iter()
                     .any(|s| s.to_ascii_lowercase().starts_with("authorization:"));
@@ -222,6 +230,29 @@ impl Drop for Fixture {
         drop(TcpStream::connect(self.url.trim_start_matches("http://")).unwrap());
         self.thread.take().unwrap().join().unwrap();
     }
+}
+
+#[tokio::test]
+async fn cleanup_finishes_while_update_request_is_pending() {
+    let f = Fixture::new(1);
+    let client = f.source("");
+    let (started, received) = tokio::sync::oneshot::channel();
+    let (resume, wait) = std::sync::mpsc::channel();
+    f.net.lock().unwrap().pause = Some((started, wait));
+    let desktop = f.desktop.clone();
+    let checking = tokio::spawn(async move { desktop.check_with(None, true, &client).await });
+    let timeout = std::time::Duration::from_secs(5);
+    tokio::time::timeout(timeout, received)
+        .await
+        .unwrap()
+        .unwrap();
+    let store = f.desktop.store.clone();
+    let scan = tokio::task::spawn_blocking(move || crate::cleaner::tests::scan_during_check(store));
+    let result = tokio::time::timeout(timeout, scan).await;
+    assert!(!checking.is_finished());
+    resume.send(()).unwrap();
+    assert_eq!(result.unwrap().unwrap(), 1);
+    assert_eq!(checking.await.unwrap().unwrap().items.len(), 1);
 }
 
 #[tokio::test]

@@ -87,3 +87,9 @@ CREATE TABLE IF NOT EXISTS skill_rollbacks (
     snapshot_path TEXT NOT NULL,
     size_bytes INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS cleaner_ignored_paths (
+    path TEXT PRIMARY KEY,
+    app TEXT NOT NULL,
+    added_at INTEGER NOT NULL DEFAULT (unixepoch())
+);

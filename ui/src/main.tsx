@@ -11,6 +11,7 @@ import { isTauri } from "@tauri-apps/api/core";
 import {
   ArrowRight,
   ArrowUp,
+  BrushCleaning,
   Check,
   ChevronRight,
   CircleAlert,
@@ -67,6 +68,7 @@ import {
   useAnimatedPresence,
 } from "./overlays";
 import { SettingsPage } from "./settings";
+import { CleanerPage } from "./CleanerPage";
 import {
   SkillDrawer,
   SkillsPage,
@@ -105,7 +107,7 @@ const empty: Bootstrap = {
   },
   token_saved: false,
 };
-const icons = [CloudDownload, Sparkles, Settings2];
+const icons = [CloudDownload, Sparkles, BrushCleaning, Settings2];
 const themes = ["system", "light", "dark"] as const;
 function ToastItem({
   item,
@@ -284,10 +286,14 @@ type Edit = {
   tab?: "github" | "manual";
 };
 export function App() {
+  const main = useRef<HTMLElement>(null);
   const [data, set] = useState(empty),
     [page, go] = useState(0),
     [query, search] = useState(""),
     [tab, filter] = useState(0);
+  useLayoutEffect(() => {
+    if (main.current) main.current.scrollTop = 0;
+  }, [page]);
   const [quota, rate] = useState<Quota>({ remaining: null, limit: null });
   const [now, setNow] = useState(() => Date.now() / 1000);
   const wait = Math.max(0, (quota.retry_at ?? 0) - now);
@@ -580,7 +586,7 @@ export function App() {
   };
   const jumpToToken = () => {
     void run("打开 GitHub", () => api.external(PREFILLED_TOKEN_URL));
-    go(2);
+    go(3);
     setTimeout(() => {
       const section = document.getElementById("github-token");
       section?.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -884,7 +890,7 @@ export function App() {
           </button>
         </footer>
       </aside>
-      <main key={page}>
+      <main ref={main}>
         <header>
           <div>
             <h1>{sections[page]}</h1>
@@ -893,6 +899,8 @@ export function App() {
                 ? apps.length + " 款软件" + (time ? " · 最近检查 " + time : "")
                 : page === 1
                   ? `${skills.length} 个技能 · 软链接自动去重，本地改动受保护`
+                  : page === 2
+                    ? "按需查找软件更新留下的安装包和旧版本，默认移入回收站"
                   : "管理下载、扫描与网络连接"}
             </p>
           </div>
@@ -1521,7 +1529,7 @@ export function App() {
             onRefresh={refreshSkills}
             run={runSkills}
           />
-        ) : (
+        ) : page === 2 ? null : (
           <SettingsPage
             checkSelf={checkSelf}
             setInstallerMode={setInstallerMode}
@@ -1551,6 +1559,7 @@ export function App() {
             }}
           />
         )}
+        <CleanerPage active={loaded && page === 2} />
       </main>
       {appDrawerState.mounted && appDrawerState.item && (
         <Details

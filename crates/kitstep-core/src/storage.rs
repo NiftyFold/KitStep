@@ -1,3 +1,4 @@
+mod cleaner;
 mod github;
 mod rollback;
 mod secrets;

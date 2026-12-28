@@ -138,9 +138,14 @@ async function renderApp(t, { theme = "system", desktop = true } = {}) {
             ),
             quota: structuredClone(db.quota),
           };
+        case "cleaner_ignored":
+          return [];
+        case "scan_cleaner":
+          return db.cleanerScan();
         case "check_app_update":
         case "check_updates":
           db.checks.push(args);
+          if (db.pendingCheck) return db.pendingCheck();
           return {
             items: structuredClone(db.apps),
             quota: structuredClone(db.quota),
@@ -989,4 +994,69 @@ test("AI Skills scan highlights active button without locking Settings radio opt
   assert.equal(toolbarScan().getAttribute("aria-busy"), null);
   assert.equal(toolbarScan().textContent, "扫描技能目录");
   assert.equal(toolbarScan().disabled, false);
+});
+
+test("software check and cleaner scan can overlap across navigation", async (t) => {
+  const { db, reload } = await renderApp(t);
+  db.apps = [
+    {
+      binding: {
+        id: "one",
+        name: "One",
+        verified: true,
+        repository: "org/one",
+        executable: "one.exe",
+        mode: "UserInstaller",
+      },
+      report: {
+        status: "Current",
+        local: { normalized: "1.0.0" },
+        app: { updater_hints: [] },
+        evidence: [],
+      },
+      sources: [],
+    },
+  ];
+  await reload();
+  let finishCheck, finishScan;
+  db.pendingCheck = () =>
+    new Promise(
+      (resolve) =>
+        (finishCheck = () => resolve({ items: db.apps, quota: db.quota })),
+    );
+  db.cleanerScan = () =>
+    new Promise((resolve) => (finishScan = () => resolve([])));
+  await act(async () =>
+    [...document.querySelectorAll("header button")]
+      .find((b) => b.textContent === "检查更新")
+      .click(),
+  );
+  assert.match(find("header").textContent, /检查中/);
+  await click("nav button:nth-child(3)");
+  await click(".clean-empty button");
+  assert.ok(find('[role="progressbar"]'));
+  await click("nav button:first-child");
+  assert.match(find("header").textContent, /检查中/);
+  await act(async () => finishScan());
+  await click("nav button:nth-child(3)");
+  assert.match(find(".clean-empty").textContent, /暂无可清理/);
+  await act(async () => finishCheck());
+  assert.match(find(".clean-empty").textContent, /暂无可清理/);
+});
+test("Settings can restore the permanent deletion reminder across reloads", async (t) => {
+  const { reload } = await renderApp(t);
+  const toggle = () =>
+    [...document.querySelectorAll("label.switch")]
+      .find((l) => l.textContent.includes("彻底删除前二次确认"))
+      .querySelector("input");
+  await click("nav button:last-child");
+  assert.equal(toggle().checked, true);
+  await act(async () => toggle().click());
+  await reload();
+  await click("nav button:last-child");
+  assert.equal(toggle().checked, false);
+  await act(async () => toggle().click());
+  await reload();
+  await click("nav button:last-child");
+  assert.equal(toggle().checked, true);
 });

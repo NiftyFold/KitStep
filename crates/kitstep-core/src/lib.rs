@@ -1,4 +1,5 @@
 pub mod ai;
+pub mod cleaner;
 pub mod desktop;
 pub mod github_install;
 pub mod icons;

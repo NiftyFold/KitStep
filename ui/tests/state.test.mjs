@@ -10,7 +10,7 @@ const row = {
 };
 
 test("review and availability can overlap without hiding update errors", () => {
-  assert.deepEqual(sections, ["我的软件", "AI Skills", "设置"]);
+  assert.deepEqual(sections, ["我的软件", "AI Skills", "更新清理", "设置"]);
   assert.deepEqual(filters, [
     "全部",
     "可更新",

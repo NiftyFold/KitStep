@@ -23,7 +23,7 @@ fn query<'a>(data: &'a [u8], name: &str, text: bool) -> Option<&'a [u8]> {
     let size = (len as usize).checked_mul(if text { 2 } else { 1 })?;
     data.get(start..start.checked_add(size)?)
 }
-pub(super) fn read(path: &Path) -> Option<String> {
+pub(crate) fn read(path: &Path) -> Option<String> {
     let wide_path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
     let file = PCWSTR(wide_path.as_ptr());
     // SAFETY: wide_path is alive for both calls, and the buffer has the requested size.
@@ -48,7 +48,8 @@ pub(super) fn read(path: &Path) -> Option<String> {
                         .take_while(|c| *c != 0)
                         .collect();
                     let raw = String::from_utf16_lossy(&words);
-                    if super::normalize(&raw).is_some() {
+                    if super::normalize(&raw).is_some_and(|v| Some(v) != super::normalize("0.0.0"))
+                    {
                         return Some(raw);
                     }
                 }
@@ -64,7 +65,14 @@ pub(super) fn read(path: &Path) -> Option<String> {
     if info.dwSignature != 0xfeef04bd {
         return None;
     }
-    let (a, b) = (info.dwFileVersionMS, info.dwFileVersionLS);
+    let (a, b) = if info.dwFileVersionMS | info.dwFileVersionLS == 0 {
+        (info.dwProductVersionMS, info.dwProductVersionLS)
+    } else {
+        (info.dwFileVersionMS, info.dwFileVersionLS)
+    };
+    if a | b == 0 {
+        return None;
+    }
     Some(format!(
         "{}.{}.{}.{}",
         a >> 16,

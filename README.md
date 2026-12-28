@@ -10,7 +10,7 @@
 [![License: GPL-3.0-only][license-badge]](LICENSE)
 [![Platform: Windows 10/11 x64][platform-badge]][releases-latest]
 
-Lightweight Windows desktop updater for GitHub apps, Agent CLIs, and AI Skills â€” with SHA-256 verification and one-click rollback.
+Keep GitHub apps, Agent CLIs, and AI Skills up to date on Windows with SHA-256 verification and one-click rollback. Reclaim space by cleaning up leftover installers from desktop apps.
 
 </div>
 
@@ -22,6 +22,10 @@ Lightweight Windows desktop updater for GitHub apps, Agent CLIs, and AI Skills â
 
 <p align="center">
   <img src="docs/images/overview-skills.png" alt="KitStep AI Skills manager with local edit protection and diff preview" width="100%" />
+</p>
+
+<p align="center">
+  <img src="docs/images/overview-cleaner.png" alt="KitStep Update Cleanup comparing installer and installed versions, with separate groups for safe, review, and in-use files" width="100%" />
 </p>
 
 ## Core Capabilities
@@ -41,7 +45,17 @@ Lightweight Windows desktop updater for GitHub apps, Agent CLIs, and AI Skills â
 - **Multi-Source Tracking**: Tracks upstream updates from Git repositories, skill lockfiles, or manually linked GitHub repositories and subpaths.
 - **Edit Protection, Diff Preview & Snapshots**: Detects local edits before updating to block silent overwrites, lets you inspect a unified diff preview and choose **Backup & Overwrite** or **Keep Local & Skip**, and retains 14-day rollback snapshots.
 
-### 4. Privacy, Quota & Control
+### 4. Update Cleanup
+
+**Scan on demand.** KitStep finds apps across drives, including Jianying Pro (å‰ªæ˜ ), NetEase Cloud Music, Orca, and WeChat. It first checks known update locations used by apps and frameworks such as Electron Updater and Squirrel.Windows, then looks for other likely installers in common update folders. No background monitor runs between scans.
+
+- **Compare before cleaning.** See the installer version next to the installed version. Only **Safe to clean** items are preselected. **Review first** includes old program folders, possible pending updates, and recent installers with unknown versions. **In use** items are skipped.
+- **Choose what to include.** KitStep skips your Downloads folder by default. If you include it, only installers at least 10 MB in size and more than seven days old appear for review. You can open any item's location or ignore it in future scans.
+- **Keep a way back.** Each cleanup defaults to the Windows Recycle Bin. Permanent deletion asks for separate confirmation. You can turn off that reminder when confirming and restore it in Settings.
+
+Cleanup excludes drafts, chat histories, personal data folders, KitStep's own download cache, and its 14-day rollback snapshots.
+
+### 5. Privacy, Quota & Control
 - **Local-First Architecture**: Runs entirely on your machine with zero telemetry. Databases, logs, and settings stay under `%LOCALAPPDATA%\KitStep`, and GitHub credentials are stored securely in Windows Credential Manager.
 - **Flexible Quota Tiers**: Works out of the box without signing in, and scales up effortlessly via 1-click GitHub OAuth Device Flow or a read-only Personal Access Token.
 - **Storage & Backup Control**: Customize your download cache folder, auto-clean temporary installers after updates, and inspect or clear 14-day rollback backups at any time.

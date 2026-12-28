@@ -6,7 +6,7 @@ mod installer;
 pub mod rollback;
 pub mod self_update;
 #[cfg(windows)]
-mod windows;
+pub(crate) mod windows;
 pub use installer::{InstallerFlavor, InstallerLauncher, InstallerPlan, NativeLauncher};
 
 use crate::{

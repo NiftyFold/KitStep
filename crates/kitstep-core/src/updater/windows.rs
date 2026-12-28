@@ -74,6 +74,18 @@ fn normalized(path: &Path) -> String {
 fn running(root: &Path) -> Result<Vec<u32>> {
     let root = normalized(&fs::canonicalize(root)?);
     let mut pids = vec![];
+    for (pid, raw) in process_images()? {
+        let image = fs::canonicalize(&raw).unwrap_or(raw);
+        if Path::new(&normalized(&image)).starts_with(&root) {
+            ensure!(pid != std::process::id(), "Refusing to stop KitStep");
+            pids.push(pid);
+        }
+    }
+    Ok(pids)
+}
+
+pub(crate) fn process_images() -> Result<Vec<(u32, PathBuf)>> {
+    let mut images = vec![];
     let mut buf = vec![0u16; 32768];
     // All buffers are owned for the duration of the enumeration. Skip inaccessible
     // protected processes. An exclusive file operation may still fail and roll back.
@@ -92,11 +104,7 @@ fn running(root: &Path) -> Result<Vec<u32>> {
                     != 0
                 {
                     let raw = PathBuf::from(OsString::from_wide(&buf[..len as usize]));
-                    let image = fs::canonicalize(&raw).unwrap_or(raw);
-                    if Path::new(&normalized(&image)).starts_with(&root) {
-                        ensure!(pid != std::process::id(), "Refusing to stop KitStep");
-                        pids.push(pid);
-                    }
+                    images.push((pid, raw));
                 }
             }
             ok = Process32NextW(snapshot.as_raw_handle(), &mut entry);
@@ -105,7 +113,7 @@ fn running(root: &Path) -> Result<Vec<u32>> {
             return Err(io::Error::last_os_error().into());
         }
     }
-    Ok(pids)
+    Ok(images)
 }
 pub(super) fn check_idle(exe: &Path) -> Result<()> {
     use std::os::windows::fs::OpenOptionsExt;

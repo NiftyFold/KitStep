@@ -213,6 +213,17 @@ fn local(app: &ManagedApp) -> Option<DynamicImage> {
         )
         .max_by_key(resolution)
 }
+pub(crate) fn installed_icon(path: &Path) -> Option<String> {
+    let mut png = Cursor::new(Vec::new());
+    fit(extract(path)?)
+        .write_to(&mut png, ImageFormat::Png)
+        .ok()?;
+    Some(format!(
+        "data:image/png;base64,{}",
+        STANDARD.encode(png.into_inner())
+    ))
+}
+
 fn fit(img: DynamicImage) -> DynamicImage {
     if img.width().max(img.height()) > 192 {
         img.resize(192, 192, image::imageops::FilterType::Lanczos3)

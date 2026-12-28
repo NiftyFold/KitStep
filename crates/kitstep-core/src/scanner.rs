@@ -58,17 +58,17 @@ impl Default for ScanOptions {
     }
 }
 
-struct Record {
+pub(crate) struct Record {
     uninstall: Option<String>,
-    name: String,
-    dir: PathBuf,
-    icon: Option<PathBuf>,
+    pub(crate) name: String,
+    pub(crate) dir: PathBuf,
+    pub(crate) icon: Option<PathBuf>,
     mode: InstallMode,
     links: Vec<(String, String)>,
-    version: Option<String>,
+    pub(crate) version: Option<String>,
 }
 #[cfg(windows)]
-fn registry() -> Vec<Record> {
+pub(crate) fn registry() -> Vec<Record> {
     use winreg::{RegKey, enums::*};
     let mut records = Vec::new();
     for (hive, mode) in [
@@ -124,7 +124,7 @@ fn registry() -> Vec<Record> {
     records
 }
 #[cfg(not(windows))]
-fn registry() -> Vec<Record> {
+pub(crate) fn registry() -> Vec<Record> {
     vec![]
 }
 

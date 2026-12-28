@@ -1,0 +1,218 @@
+import { after, test } from "node:test";
+import assert from "node:assert/strict";
+import { JSDOM } from "jsdom";
+import { act, createElement } from "react";
+import { createServer } from "vite";
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { emit } from "@tauri-apps/api/event";
+
+const vite = await createServer({
+  configFile: false,
+  server: { middlewareMode: true, hmr: false, watch: null },
+  optimizeDeps: { noDiscovery: true },
+  esbuild: { jsx: "automatic" },
+});
+after(() => vite.close());
+const q = (s) => document.querySelector(s);
+const click = (s) => act(async () => q(s).click());
+const rows = ["safe", "review", "locked"].map((tier, i) => ({
+  id: tier,
+  app: ["Orca", "剪映", "Discord"][i],
+  path: "D:\\Example\\" + tier + ".exe",
+  bytes: (i + 1) * 10000000,
+  modified: 123456,
+  package_version: ["1.3.2", "1.4.1", null][i],
+  installed_version: "1.4.0",
+  relation: ["older", "newer", "unknown"][i],
+  tier,
+  checks: ["核对版本"],
+  reason: "说明",
+}));
+async function render(t) {
+  const { window } = new JSDOM("<div id='root'></div>", {
+    url: "https://kitstep.test",
+  });
+  Object.assign(globalThis, {
+    window,
+    document: window.document,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  });
+  const calls = [];
+  const db = { calls, ignored: [], scan: () => rows };
+  mockIPC(
+    (cmd, args) => {
+      calls.push([cmd, args]);
+      switch (cmd) {
+        case "cleaner_ignored":
+          return [...db.ignored];
+        case "scan_cleaner":
+          return db.scan();
+        case "cancel_cleaner_scan":
+          return db.cancel?.();
+        case "ignore_cleaner":
+          db.ignored.push({
+            ...rows.find((r) => r.id === args.id),
+            added_at: 12345,
+          });
+          break;
+        case "restore_cleaner":
+          db.ignored = db.ignored.filter((r) => r.path !== args.path);
+          break;
+        case "clean_selected":
+          return {
+            mode: args.mode,
+            removed: ["safe"],
+            bytes: 10000000,
+            skipped: [{ path: rows[1].path, reason: "已占用" }],
+          };
+      }
+    },
+    { shouldMockEvents: true },
+  );
+  const { createRoot } = await import("react-dom/client");
+  const { CleanerPage } = await vite.ssrLoadModule("/src/CleanerPage.tsx");
+  const root = createRoot(q("#root"));
+  await act(async () => root.render(createElement(CleanerPage)));
+  t.after(async () => {
+    await act(async () => root.unmount());
+    clearMocks();
+    window.close();
+  });
+  return db;
+}
+const start = ".clean-empty button";
+const clean = ".clean-summary button";
+const mode = ".clean-modes button:last-child";
+const submit = ".clean-dialog .clean-actions button:last-child";
+test("scan is manual, reports progress, cancels, and checks Downloads only on request", async (t) => {
+  const db = await render(t);
+  assert.deepEqual(
+    db.calls.map((c) => c[0]),
+    ["cleaner_ignored"],
+  );
+  assert.equal(q(".switch input").checked, false);
+  db.scan = () =>
+    new Promise((_, reject) => (db.cancel = () => reject("扫描已取消")));
+  await click(start);
+  assert.equal(db.calls.at(-1)[1].downloads, false);
+  await act(async () =>
+    emit("kitstep://cleaner-progress", {
+      percent: 55,
+      stage: "正在核对",
+      current_path: "D:\\orca-updater\\pending",
+      scanned_dirs: 142,
+    }),
+  );
+  assert.equal(q('[role="progressbar"]').getAttribute("aria-valuenow"), "55");
+  assert.match(q(".clean-empty").textContent, /正在核对/);
+  assert.match(
+    q(".clean-location").textContent,
+    /已检查 142 个目录 · 当前：D:\\orca-updater\\pending/,
+  );
+  await click(start);
+  assert.equal(q('[role="progressbar"]'), null);
+  assert.match(q(".clean-error").textContent, /已取消/);
+  db.scan = () => rows;
+  await click(".switch input");
+  await click(start);
+  assert.equal(db.calls.at(-1)[1].downloads, true);
+});
+test("safe selection, totals, disabled locks, row click isolation, ignore and restore", async (t) => {
+  const db = await render(t);
+  await click(start);
+  assert.equal(q(".safe .clean-row input").checked, true);
+  assert.equal(q(".review .clean-row input").checked, false);
+  assert.equal(q(".locked .clean-row input").disabled, true);
+  assert.match(q(clean).textContent, /10.0 MB/);
+  await click(".review .clean-row input");
+  assert.equal(q(".drawer"), null);
+  assert.match(q(clean).textContent, /30.0 MB/);
+  await click(".safe .clean-row .clean-actions button");
+  assert.equal(db.calls.at(-1)[0], "reveal_cleaner");
+  assert.equal(q(".drawer"), null);
+  await click(".review .clean-row");
+  assert.match(q(".drawer").textContent, /核对版本/);
+  assert.match(
+    q(".clean-versions").textContent,
+    /安装包版本1.4.1本机当前版本1.4.0版本核对结论新版待安装/,
+  );
+  await click(".drawer .dialoghead button");
+  await click(".review .clean-row .clean-actions button:last-child");
+  assert.equal(q(".drawer"), null);
+  assert.equal(q(".review .clean-row"), null);
+  assert.match(q(clean).textContent, /10.0 MB/);
+  await click(".clean-bar button");
+  assert.equal(db.ignored.length, 1);
+  await click(".clean-ignore button");
+  assert.equal(db.ignored.length, 0);
+  assert.equal(q(".clean-ignore"), null);
+});
+test("rows compare versions, including unknown and same-version packages", async (t) => {
+  const db = await render(t);
+  db.scan = () => [
+    ...rows,
+    { ...rows[0], id: "same", package_version: "1.4.0", relation: "same" },
+  ];
+  await click(start);
+  assert.match(
+    q(".safe .clean-version").textContent,
+    /安装包 1.3.2 · 本机已装 1.4.0（旧版残留）/,
+  );
+  assert.match(q(".safe.clean-group").textContent, /与当前版一致/);
+  assert.match(
+    q(".review .clean-version").textContent,
+    /1.4.1 · 本机已装 1.4.0（新版待安装）/,
+  );
+  assert.match(
+    q(".locked .clean-version").textContent,
+    /包版本未识别 · 本机已装 1.4.0/,
+  );
+});
+test("cancel never persists skip, every new dialog defaults to recycle and receipt retains skipped items", async (t) => {
+  const db = await render(t);
+  await click(start);
+  await click(".review .clean-row input");
+  await click(clean);
+  assert.match(q(".clean-warning").textContent, /剪映/);
+  await click(mode);
+  assert.equal(q(".clean-consent"), null);
+  await click(submit);
+  assert.equal(q('[role="dialog"]').getAttribute("aria-label"), "确认彻底删除");
+  assert.match(q(".clean-dialog").textContent, /所选 2 项（30.0 MB）/);
+  await click(".clean-consent input");
+  await click(".clean-dialog .clean-actions button");
+  assert.equal(window.localStorage.length, 0);
+  assert.ok(!db.calls.some((c) => c[0] === "clean_selected"));
+  await click(clean);
+  assert.equal(q(".clean-modes button").getAttribute("aria-pressed"), "true");
+  await click(submit);
+  assert.deepEqual(db.calls.at(-1), [
+    "clean_selected",
+    { ids: ["safe", "review"], mode: "recycle", confirmed: false },
+  ]);
+  assert.match(q(".clean-receipt").textContent, /打开回收站.*已占用/);
+  assert.equal(q(".safe .clean-row"), null);
+  assert.equal(document.querySelectorAll(".locked .clean-row").length, 2);
+});
+test("skip is saved only after second confirmation and never remembers permanent mode", async (t) => {
+  const db = await render(t);
+  await click(start);
+  await click(clean);
+  await click(mode);
+  await click(submit);
+  await click(".clean-consent input");
+  assert.equal(window.localStorage.length, 0);
+  await click(submit);
+  assert.equal(window.localStorage.length, 1);
+  assert.deepEqual(db.calls.at(-1), [
+    "clean_selected",
+    { ids: ["safe"], mode: "permanent", confirmed: true },
+  ]);
+  await click(".clean-bar button.primary");
+  await click(clean);
+  assert.equal(q(".clean-modes button").getAttribute("aria-pressed"), "true");
+  await click(mode);
+  await click(submit);
+  assert.equal(q('[role="dialog"]'), null);
+  assert.equal(db.calls.filter((c) => c[0] === "clean_selected").length, 2);
+});

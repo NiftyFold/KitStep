@@ -4,7 +4,7 @@ use serde::Serialize;
 use std::{path::Path, process::Stdio, time::Duration};
 
 #[cfg(windows)]
-mod pe;
+pub(crate) mod pe;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct LocalVersion {

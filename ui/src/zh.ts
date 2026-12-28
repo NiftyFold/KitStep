@@ -5,7 +5,7 @@ export const modes: Record<Mode, string> = {
   Portable: "便携版",
   SingleBinaryCli: "命令行工具",
 };
-export const sections = ["我的软件", "AI Skills", "设置"];
+export const sections = ["我的软件", "AI Skills", "更新清理", "设置"];
 export const filters = [
   "全部",
   "可更新",

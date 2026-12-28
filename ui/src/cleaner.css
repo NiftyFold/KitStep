@@ -1,0 +1,342 @@
+.cleaner {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  flex: 1 0 auto;
+  font-size: 13px;
+}
+.clean-bar,
+.clean-summary,
+.clean-actions,
+.clean-heading,
+.clean-foot,
+.clean-modes b {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.clean-bar,
+.clean-summary {
+  flex-wrap: wrap;
+}
+.clean-actions {
+  justify-content: flex-end;
+  gap: 6px;
+}
+.cleaner input[type="checkbox"]:not(.switch input),
+.clean-consent input {
+  accent-color: var(--primary);
+  width: 16px;
+  height: 16px;
+}
+.clean-empty {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding: 32px 20px;
+  min-height: 265px;
+  text-align: center;
+}
+.clean-empty p {
+  line-height: 1.9;
+  max-width: 435px;
+}
+.clean-symbol {
+  display: grid;
+  place-items: center;
+  width: 60px;
+  height: 60px;
+  border-radius: 18px;
+  background: var(--tint);
+  color: var(--blue);
+}
+.clean-symbol svg {
+  width: 30px;
+  height: 30px;
+  stroke-width: 1.6;
+}
+.clean-empty .ob-progress-track {
+  width: min(320px, 80%);
+}
+.clean-empty .ob-progress-track > div {
+  height: 100%;
+  background: var(--primary);
+  transition: width 0.3s;
+}
+.cleaner .clean-group {
+  margin: 0;
+}
+.clean-foot {
+  padding: 4px 2px;
+  color: var(--muted);
+  align-items: flex-start;
+}
+.clean-foot p,
+.cleaner small,
+.clean-detail small,
+.clean-modes span {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+.clean-foot svg {
+  width: 17px;
+  height: 17px;
+  flex: none;
+}
+.clean-summary,
+.clean-receipt {
+  padding: 15px 20px;
+}
+.clean-summary {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  gap: clamp(20px, 4vw, 58px);
+}
+.clean-summary button,
+.clean-heading b {
+  margin-left: auto;
+}
+.clean-summary strong {
+  display: block;
+  font-size: 18px;
+  font-variant-numeric: tabular-nums;
+}
+.cleaner .safe {
+  --tone: var(--green);
+}
+.cleaner .review {
+  --tone: var(--amber);
+}
+.cleaner .locked {
+  --tone: var(--muted);
+  color: var(--muted);
+}
+.clean-summary span,
+.clean-heading h3,
+.clean-reason {
+  color: var(--tone);
+}
+.clean-heading,
+.clean-row {
+  padding: 13px 18px;
+}
+.clean-heading h3 {
+  margin: 0;
+}
+.clean-heading b,
+.clean-bytes {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.clean-row {
+  display: grid;
+  grid-template-columns: 16px 34px minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 14px;
+  border-top: 1px solid var(--line);
+  cursor: pointer;
+}
+.clean-row:last-child {
+  border-radius: 0 0 13px 13px;
+}
+.clean-row:hover {
+  background: color-mix(in srgb, var(--tint) 36%, var(--surface));
+}
+.clean-row > img,
+.clean-row > svg {
+  width: 34px;
+  height: 34px;
+  object-fit: contain;
+}
+.clean-row > svg {
+  color: var(--hint);
+  padding: 5px;
+  background: var(--rail);
+  border-radius: 9px;
+}
+.clean-desc button.ghost {
+  padding: 0;
+  min-height: 22px;
+  max-width: 100%;
+  justify-content: flex-start;
+  color: inherit;
+}
+.clean-desc button b {
+  font-size: 14px;
+  flex-shrink: 0;
+  max-width: 65%;
+}
+.clean-desc button span {
+  color: var(--muted);
+  font-size: 12px;
+}
+.clean-desc :is(span, b, small, .clean-reason) {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.clean-reason {
+  font-size: 12px;
+  margin: 2px 0;
+}
+.clean-bytes {
+  text-align: right;
+}
+.clean-bytes small {
+  display: block;
+}
+.clean-row .ghost {
+  padding: 0 7px;
+}
+.clean-detail p {
+  margin: 8px 0;
+  user-select: text;
+}
+.drawer:has(.clean-detail) {
+  display: flex;
+  flex-direction: column;
+}
+.drawer .clean-detail {
+  overflow: auto;
+  flex: 1;
+}
+.clean-detail + .clean-actions {
+  border-top: 1px solid var(--line);
+  padding: 14px 20px;
+  justify-content: flex-start;
+}
+.clean-dialog {
+  padding: 20px 24px 24px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+.clean-warning,
+.clean-receipt,
+.clean-ignore,
+.clean-error {
+  overflow-wrap: anywhere;
+}
+.clean-ignore {
+  padding-block: 10px;
+  border-bottom: 1px solid var(--line);
+}
+.clean-ignore div {
+  min-width: 0;
+  user-select: text;
+}
+.clean-error {
+  color: var(--red);
+}
+.clean-warning {
+  background: var(--amber-bg);
+  border: 1px solid var(--amber-border);
+  border-radius: 9px;
+  color: var(--amber);
+  font-size: 13px;
+  padding: 10px 14px;
+  max-height: 120px;
+  overflow: auto;
+}
+.clean-modes {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+.clean-modes button {
+  display: grid;
+  justify-content: start;
+  white-space: normal;
+  text-align: left;
+  padding: 16px;
+  align-content: start;
+}
+.clean-modes button[aria-pressed="true"] {
+  border-color: var(--blue);
+  background: var(--tint);
+}
+.clean-modes button:last-child[aria-pressed="true"] {
+  border-color: var(--amber);
+  background: var(--amber-bg);
+}
+.clean-modes small {
+  color: var(--green);
+}
+.modal label.clean-consent {
+  color: var(--muted);
+  font-weight: 400;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin: 0;
+}
+.modal .clean-consent input {
+  margin: 0;
+}
+@media (max-width: 1100px) {
+  .clean-row {
+    gap: 10px;
+    padding-inline: 13px;
+  }
+  .clean-row .clean-actions {
+    gap: 0;
+  }
+  .clean-heading {
+    padding-inline: 13px;
+  }
+  .clean-row .ghost {
+    padding-inline: 5px;
+  }
+  .clean-row .ghost svg {
+    display: none;
+  }
+}
+
+.clean-location {
+  width: 100%;
+  max-width: min(100%, 660px);
+  font:
+    12px/1.6 Consolas,
+    "Microsoft YaHei UI",
+    monospace;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.clean-version {
+  font-size: 12px;
+  color: var(--tone);
+  overflow-wrap: anywhere;
+  margin-block: 3px;
+  font-variant-numeric: tabular-nums;
+}
+.clean-versions {
+  margin-top: 16px;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px 18px;
+  padding: 14px;
+  border-radius: 10px;
+  background: var(--rail);
+}
+.clean-versions dt {
+  color: var(--muted);
+}
+.clean-versions dd {
+  font-variant-numeric: tabular-nums;
+}
+.clean-desc {
+  min-width: 0;
+}
+.clean-dialog > p {
+  font-size: 14px;
+  line-height: 1.8;
+}

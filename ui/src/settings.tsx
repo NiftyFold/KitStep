@@ -1,3 +1,4 @@
+import {confirmPermanentDelete,setPermanentReminder} from "./cleanerPreference";
 import { useEffect, useState } from "react";
 import { license, repository, version } from "../package.json";
 import {
@@ -57,6 +58,7 @@ function CacheCard({
   disabled,
   onOpenApp,
 }: Pick<Props, "run" | "refresh" | "data" | "disabled" | "onOpenApp">) {
+  const [reminder, setReminder] = useState(confirmPermanentDelete);
   const [status, show] = useState<CacheStatus>();
   const [backups, showBackups] = useState<RollbackUsage>();
   const [backupIssue, setBackupIssue] = useState(false);
@@ -191,6 +193,21 @@ function CacheCard({
         只清理当前目录内 .kitstep-cache 中的 KitStep
         下载文件。更改目录不会移动原有文件。
       </small>
+      <label className="switch">
+        <input
+          type="checkbox"
+          role="switch"
+          checked={reminder}
+          onChange={(e) => {
+            const enabled = e.target.checked;
+            void run("保存设置", async () => {
+              setPermanentReminder(enabled);
+              setReminder(enabled);
+            });
+          }}
+        />
+        彻底删除前二次确认
+      </label>
       {backupIssue ? (
         <p className="danger">无法读取回退备份，请检查原缓存目录是否可用。</p>
       ) : (

@@ -8,6 +8,7 @@ mod window_theme;
 use anyhow::{Result, ensure};
 use kitstep_core::{
     InstallMode,
+    cleaner::{Cleaner, Ignored, Item, Mode, Receipt},
     desktop::{Binding, Bootstrap, Desktop, Details, Progress, Response, Row, ScanResult, Target},
     scanner,
     source::Quota,
@@ -28,6 +29,27 @@ use tauri_plugin_opener::OpenerExt;
 
 type Ipc<T> = std::result::Result<T, String>;
 type UpdateLock = tokio::sync::Mutex<()>;
+
+#[derive(Default)]
+struct Cleanup {
+    engine: std::sync::Mutex<Cleaner>,
+    scanning: std::sync::atomic::AtomicBool,
+    cancel: std::sync::atomic::AtomicBool,
+}
+impl Cleanup {
+    fn engine(&self) -> Result<std::sync::MutexGuard<'_, Cleaner>> {
+        self.engine
+            .try_lock()
+            .map_err(|_| anyhow::anyhow!("正在检查或清理文件，请稍候"))
+    }
+}
+
+#[tauri::command]
+fn cancel_cleaner_scan(state: State<'_, Cleanup>) {
+    state
+        .cancel
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+}
 
 #[tauri::command]
 fn set_window_theme(
@@ -80,6 +102,37 @@ macro_rules! command {
 }
 
 command!(get_bootstrap_state(d)->Bootstrap{d.bootstrap().await});
+// A scan owns a private result set. Publish it only on success, without
+// holding any shared lock during registry access or disk traversal.
+command!(scan_cleaner(d,app:AppHandle,downloads:bool)->Vec<Item>{
+    use std::sync::atomic::Ordering;
+    let state=app.state::<Cleanup>();
+    ensure!(!state.scanning.swap(true,Ordering::AcqRel),"正在扫描，请稍候");
+    struct Reset<'a>(&'a std::sync::atomic::AtomicBool);
+    impl Drop for Reset<'_> {fn drop(&mut self){self.0.store(false,Ordering::Release);}}
+    let _reset=Reset(&state.scanning);
+    state.cancel.store(false,Ordering::Relaxed);
+    *state.engine()?=Cleaner::default();
+    let mut engine=Cleaner::default();
+    let rows=engine.scan(&d.paths,&d.store,downloads,&state.cancel,|event|{
+        let _=app.emit("kitstep://cleaner-progress",event);
+    })?;
+    *state.engine()?=engine;
+    Ok(rows)
+});
+command!(cleaner_ignored(d)->Vec<Ignored>{d.store.cleaner_ignored()});
+command!(ignore_cleaner(d,app:AppHandle,id:String)->(){app.state::<Cleanup>().engine()?.ignore(&d.store,&id)});
+command!(restore_cleaner(d,path:String)->(){d.store.restore_cleaner(&path)});
+command!(reveal_cleaner(_d,app:AppHandle,id:String)->(){app.state::<Cleanup>().engine()?.reveal(&id)});
+command!(open_recycle_bin(_d)->(){
+    std::process::Command::new("explorer.exe").arg("shell:RecycleBinFolder").spawn()?;
+    Ok(())
+});
+command!(clean_selected(d,app:AppHandle,ids:Vec<String>,mode:Mode,confirmed:bool)->Receipt{
+    let lock=app.state::<UpdateLock>();
+    let _guard=lock.try_lock().map_err(|_|anyhow::anyhow!("更新任务正在运行"))?;
+    app.state::<Cleanup>().engine()?.clean(&d.paths,&d.store,ids,mode,confirmed)
+});
 command!(list_managed_apps(d)->Vec<Row>{d.list().await});
 command!(get_app_detail(d,id:String)->Details{d.detail(&id).await});
 command!(scan_local_apps(d)->ScanResult{d.scan().await});
@@ -255,6 +308,7 @@ fn json_file(path: &Path) -> Result<()> {
 fn main() {
     tauri::Builder::default()
         .manage(UpdateLock::default())
+        .manage(Cleanup::default())
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event
                 && window.state::<UpdateLock>().try_lock().is_err()
@@ -307,6 +361,14 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             set_window_theme,
+            scan_cleaner,
+            cancel_cleaner_scan,
+            cleaner_ignored,
+            ignore_cleaner,
+            restore_cleaner,
+            reveal_cleaner,
+            open_recycle_bin,
+            clean_selected,
             get_bootstrap_state,
             list_managed_apps,
             get_app_detail,
