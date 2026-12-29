@@ -249,5 +249,11 @@ fn menu_index_reads_local_shortcut_target_without_resolving_or_launching() {
         read_links(&tmp.path().join("Menu"), &mut links, 0).unwrap();
         CoUninitialize();
     }
-    assert_eq!(links, vec![("粉笔学生端".to_owned(), target)]);
+    assert_eq!(links.len(), 1);
+    assert_eq!(links[0].0, "粉笔学生端");
+    // Windows runners can hand out 8.3 short tempdir paths while ShellLink returns long paths.
+    assert_eq!(
+        norm(&fs::canonicalize(&links[0].1).unwrap()),
+        norm(&fs::canonicalize(&target).unwrap())
+    );
 }
