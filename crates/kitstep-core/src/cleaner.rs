@@ -14,9 +14,11 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+mod identity;
 #[cfg(windows)]
 #[path = "cleaner/windows.rs"]
 mod platform;
+use identity::{Evidence, Installation};
 mod safety;
 mod scan;
 #[cfg(test)]
@@ -94,15 +96,22 @@ pub struct Item {
     owner: PathBuf,
     #[serde(skip)]
     installed: Option<Comparable>,
+    #[serde(skip)]
+    evidence: Evidence,
+    installation: Installation,
+    product_name: Option<String>,
+    company_name: Option<String>,
+    file_description: Option<String>,
     package_version: Option<String>,
     installed_version: Option<String>,
     relation: Relation,
-    #[serde(skip)]
     kind: Kind,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
 enum Kind {
+    Fragment,
     Package,
     Old,
     Possible,
@@ -139,6 +148,7 @@ struct Folders {
     protected: Vec<PathBuf>,
 }
 struct App {
+    publisher: Option<String>,
     name: String,
     root: PathBuf,
     version: Option<Comparable>,
@@ -147,6 +157,9 @@ struct App {
 struct ContextData {
     folders: Folders,
     apps: Vec<App>,
+    // Additional evidence must never expand the set of directories we clean.
+    hints: Vec<App>,
+    index_complete: bool,
     processes: Vec<PathBuf>,
     ignored: HashSet<PathBuf>,
 }
@@ -182,7 +195,9 @@ impl ContextData {
                 .map(|r| r.snapshot_path),
         );
         let mut apps = Vec::new();
-        for record in crate::scanner::registry() {
+        let mut hints = vec![];
+        let (records, mut index_complete) = crate::scanner::registry_index();
+        for record in records {
             let mut root = record.dir;
             if label(&root).to_ascii_lowercase().starts_with("app-")
                 || (label(&root).eq_ignore_ascii_case("apps")
@@ -198,6 +213,13 @@ impl ContextData {
                 root.pop();
                 root.pop();
             }
+            let mut app = App {
+                name: record.name,
+                publisher: record.publisher,
+                root: PathBuf::new(),
+                version: record.version.as_deref().and_then(scan::valid),
+                icon: record.icon,
+            };
             if !root.is_absolute()
                 || root.parent().is_none_or(|p| p.parent().is_none())
                     && matches!(
@@ -205,20 +227,25 @@ impl ContextData {
                         "" | "program files" | "program files (x86)" | "users"
                     )
             {
+                hints.push(app);
                 continue;
             }
-            if crate::key(&record.name).starts_with("kitstep") {
+            if crate::key(&app.name).starts_with("kitstep") {
                 folders.protected.push(root);
                 continue;
             }
-            apps.push(App {
-                name: record.name,
-                root,
-                version: record.version.as_deref().and_then(scan::valid),
-                icon: record.icon,
-            });
+            app.root = root;
+            apps.push(app);
         }
         folders.protected = folders.protected.iter().map(|p| norm(p)).collect();
+        #[cfg(windows)]
+        {
+            match platform::shortcuts() {
+                Ok(links) => identity::add_links(&folders, &mut hints, links),
+                Err(_) => index_complete = false,
+            }
+        }
+        index_complete &= identity::programs(&folders, &mut hints);
         let ignored = store
             .cleaner_ignored()?
             .iter()
@@ -227,6 +254,8 @@ impl ContextData {
         Ok(Self {
             folders,
             apps,
+            hints,
+            index_complete,
             processes: platform::processes()?,
             ignored,
         })
@@ -348,11 +377,17 @@ impl ContextData {
                 .inspect(path, item.kind == Kind::Download, &AtomicBool::new(false))?;
         // A long batch may outlive a software restart or an updater launch.
         self.processes = processes().context("无法确认软件是否正在更新")?;
-        let app = self.owner(&item.owner, &item.app);
+        let (app, state) = self.identify(&item.owner, &item.evidence);
+        ensure!(
+            state == item.installation && !self.is_target(path),
+            "本机安装状态发生变化，请重新扫描"
+        );
         ensure!(
             item.tier != Tier::Locked
                 && !busy(&self.processes, path, &item.owner, &item.app)
-                && !app.is_some_and(|a| busy(&self.processes, path, &a.root, &item.app)),
+                && !app.is_some_and(
+                    |a| a.root.is_absolute() && busy(&self.processes, path, &a.root, &item.app)
+                ),
             BUSY
         );
         ensure!(

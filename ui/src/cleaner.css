@@ -281,7 +281,7 @@ main:has(> .cleaner) > header,
   color: var(--muted);
   font-size: 12px;
 }
-.clean-desc :is(span, b, small, .clean-reason) {
+.clean-desc :is(span, b, small) {
   display: block;
   min-width: 0;
   overflow: hidden;
@@ -435,6 +435,13 @@ main:has(> .cleaner) > header,
 }
 .clean-versions dt {
   color: var(--muted);
+}
+.clean-guidance {
+  line-height: 1.7;
+}
+.clean-detail,
+.clean-reason {
+  overflow-wrap: anywhere;
 }
 .clean-versions dd {
   font-variant-numeric: tabular-nums;

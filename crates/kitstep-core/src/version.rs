@@ -6,6 +6,69 @@ use std::{path::Path, process::Stdio, time::Duration};
 #[cfg(windows)]
 pub(crate) mod pe;
 
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ProductInfo {
+    pub version: Option<String>,
+    pub product_name: Option<String>,
+    pub file_description: Option<String>,
+    pub company_name: Option<String>,
+}
+
+impl ProductInfo {
+    #[cfg(any(windows, test))]
+    pub(crate) fn fill(&mut self, value: impl Fn(&str) -> Option<String>) {
+        let field = |name| {
+            let text = value(name)?;
+            let text = text.trim();
+            let id = crate::key(text);
+            if id.is_empty()
+                || text.chars().any(char::is_control)
+                || matches!(
+                    id.as_str(),
+                    "setup"
+                        | "installer"
+                        | "setupwizard"
+                        | "setupapplication"
+                        | "nsis"
+                        | "nullsoft"
+                        | "nullsoftinstallsystem"
+                        | "nullsoftscriptableinstallsystem"
+                        | "innosetup"
+                        | "innosetupsetup"
+                        | "squirrel"
+                        | "squirrelwindows"
+                        | "electron"
+                        | "windowsinstaller"
+                        | "windowsinstallerpackage"
+                        | "bootstrap"
+                        | "bootstrapper"
+                        | "electronbuilder"
+                        | "安装程序"
+                        | "安装包"
+                        | "安装向导"
+                        | "update"
+                        | "updater"
+                )
+            {
+                return None;
+            }
+            Some(text.to_owned())
+        };
+        self.product_name = self.product_name.take().or_else(|| field("ProductName"));
+        self.company_name = self.company_name.take().or_else(|| field("CompanyName"));
+        self.file_description = self
+            .file_description
+            .take()
+            .or_else(|| field("FileDescription"));
+        self.version = self.version.take().or_else(|| {
+            ["ProductVersion", "FileVersion"]
+                .into_iter()
+                .filter_map(value)
+                .find(|v| normalize(v).is_some_and(|n| Some(n) != normalize("0.0.0")))
+        });
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct LocalVersion {
     pub raw: String,

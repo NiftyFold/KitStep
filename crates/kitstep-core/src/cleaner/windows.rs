@@ -80,6 +80,77 @@ pub(super) fn folders() -> Result<Folders> {
     })
 }
 
+// Read raw targets only. Never call Resolve, invoke a shortcut, or follow a
+// junction into another directory. Run ShellLink on its own STA.
+pub(super) fn shortcuts() -> Result<Vec<(String, PathBuf)>> {
+    std::thread::spawn(|| {
+        unsafe {
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+        }
+        let result = (|| {
+            let mut links = Vec::new();
+            for id in [FOLDERID_Programs, FOLDERID_CommonPrograms] {
+                let root = known(&id)?;
+                if !root.to_string_lossy().starts_with(r"\\") && root.try_exists()? {
+                    read_links(&root, &mut links, 0)?;
+                }
+            }
+            Ok(links)
+        })();
+        unsafe { CoUninitialize() };
+        result
+    })
+    .join()
+    .map_err(|_| anyhow::anyhow!("无法读取开始菜单"))?
+}
+
+fn read_links(dir: &Path, result: &mut Vec<(String, PathBuf)>, depth: usize) -> Result<()> {
+    use windows::core::Interface;
+    if depth > 8 || linked(&fs::symlink_metadata(dir)?) {
+        return Ok(());
+    }
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        let m = entry.metadata()?;
+        if linked(&m) {
+            continue;
+        }
+        if m.is_dir() {
+            read_links(&path, result, depth + 1)?;
+        } else if path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("lnk"))
+        {
+            let mut target = [0u16; 32768];
+            // Both the input path and the output buffer live through the calls.
+            unsafe {
+                let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+                let file: IPersistFile = link.cast()?;
+                if file
+                    .Load(&HSTRING::from(path.as_os_str()), STGM_READ)
+                    .is_err()
+                    || link
+                        .GetPath(&mut target, std::ptr::null_mut(), SLGP_RAWPATH.0 as u32)
+                        .is_err()
+                {
+                    continue;
+                }
+            }
+            if let Some(end) = target.iter().position(|&c| c == 0).filter(|&end| end > 0) {
+                result.push((
+                    path.file_stem()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned(),
+                    std::ffi::OsString::from_wide(&target[..end]).into(),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn linked(m: &fs::Metadata) -> bool {
     linked_attributes(m.file_attributes())
 }
@@ -152,4 +223,31 @@ pub(super) fn recycle(path: &Path) -> Result<()> {
     .map_err(|_| anyhow::anyhow!("回收站不可用"))??;
     ensure!(!path.try_exists()?, "文件仍在原处");
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn menu_index_reads_local_shortcut_target_without_resolving_or_launching() {
+    use windows::core::Interface;
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("Menu/Tools");
+    fs::create_dir_all(&dir).unwrap();
+    let target = tmp.path().join("client.exe");
+    fs::write(&target, []).unwrap();
+    let shortcut = dir.join("粉笔学生端.lnk");
+    let mut links = Vec::new();
+    unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
+        {
+            let link: IShellLinkW =
+                CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
+            link.SetPath(&HSTRING::from(target.as_os_str())).unwrap();
+            let file: IPersistFile = link.cast().unwrap();
+            file.Save(&HSTRING::from(shortcut.as_os_str()), true)
+                .unwrap();
+        }
+        read_links(&tmp.path().join("Menu"), &mut links, 0).unwrap();
+        CoUninitialize();
+    }
+    assert_eq!(links, vec![("粉笔学生端".to_owned(), target)]);
 }

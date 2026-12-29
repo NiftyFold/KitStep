@@ -2147,7 +2147,7 @@ dependencies = [
 
 [[package]]
 name = "kitstep-cli"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -2161,7 +2161,7 @@ dependencies = [
 
 [[package]]
 name = "kitstep-core"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2195,7 +2195,7 @@ dependencies = [
 
 [[package]]
 name = "kitstep-desktop"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "anyhow",
  "kitstep-core",

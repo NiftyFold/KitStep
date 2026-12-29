@@ -24,6 +24,10 @@ fn query<'a>(data: &'a [u8], name: &str, text: bool) -> Option<&'a [u8]> {
     data.get(start..start.checked_add(size)?)
 }
 pub(crate) fn read(path: &Path) -> Option<String> {
+    metadata(path)?.version
+}
+
+pub(crate) fn metadata(path: &Path) -> Option<super::ProductInfo> {
     let wide_path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
     let file = PCWSTR(wide_path.as_ptr());
     // SAFETY: wide_path is alive for both calls, and the buffer has the requested size.
@@ -33,30 +37,42 @@ pub(crate) fn read(path: &Path) -> Option<String> {
     }
     let mut data = vec![0u8; size as usize];
     unsafe { GetFileVersionInfoW(file, None, size, data.as_mut_ptr().cast()) }.ok()?;
-    if let Some(translations) = query(&data, r"\VarFileInfo\Translation", false) {
-        for t in translations.as_chunks::<4>().0 {
-            let lang = u16::from_le_bytes([t[0], t[1]]);
-            let page = u16::from_le_bytes([t[2], t[3]]);
-            for name in ["ProductVersion", "FileVersion"] {
-                let key = format!(r"\StringFileInfo\{lang:04x}{page:04x}\{name}");
-                if let Some(bytes) = query(&data, &key, true) {
-                    let words: Vec<_> = bytes
-                        .as_chunks::<2>()
-                        .0
-                        .iter()
-                        .map(|b| u16::from_le_bytes([b[0], b[1]]))
-                        .take_while(|c| *c != 0)
-                        .collect();
-                    let raw = String::from_utf16_lossy(&words);
-                    if super::normalize(&raw).is_some_and(|v| Some(v) != super::normalize("0.0.0"))
-                    {
-                        return Some(raw);
-                    }
-                }
-            }
+    let mut info = super::ProductInfo::default();
+    let translations = query(&data, r"\VarFileInfo\Translation", false).unwrap_or_default();
+    for t in translations.as_chunks::<4>().0.iter().take(32).chain(&[
+        [9, 4, 176, 4],
+        [9, 4, 228, 4],
+        [4, 8, 176, 4],
+    ]) {
+        let lang = u16::from_le_bytes([t[0], t[1]]);
+        let page = u16::from_le_bytes([t[2], t[3]]);
+        info.fill(|name| {
+            let key = format!(r"\StringFileInfo\{lang:04x}{page:04x}\{name}");
+            let bytes = query(&data, &key, true)?;
+            let words: Vec<_> = bytes
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|b| u16::from_le_bytes([b[0], b[1]]))
+                .take_while(|c| *c != 0)
+                .take(256)
+                .collect();
+            Some(String::from_utf16_lossy(&words))
+        });
+        if info.version.is_some()
+            && info.product_name.is_some()
+            && info.file_description.is_some()
+            && info.company_name.is_some()
+        {
+            break;
         }
     }
-    let bytes = query(&data, r"\", false)?;
+    info.version = info.version.or_else(|| fixed_version(&data));
+    Some(info)
+}
+
+fn fixed_version(data: &[u8]) -> Option<String> {
+    let bytes = query(data, r"\", false)?;
     if bytes.len() < size_of::<VS_FIXEDFILEINFO>() {
         return None;
     }

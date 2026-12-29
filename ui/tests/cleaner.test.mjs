@@ -18,6 +18,8 @@ const q = (s) => document.querySelector(s);
 const click = (s) => act(async () => q(s).click());
 const rows = ["safe", "review", "locked"].map((tier, i) => ({
   id: tier,
+  kind: "package",
+  installation: "installed",
   app: ["Orca", "剪映", "Discord"][i],
   path: "D:\\Example\\" + tier + ".exe",
   bytes: (i + 1) * 10000000,
@@ -135,7 +137,7 @@ test("safe selection, totals, disabled locks, row click isolation, ignore and re
   assert.match(q(".drawer").textContent, /核对版本/);
   assert.match(
     q(".clean-versions").textContent,
-    /安装包版本1.4.1本机当前版本1.4.0版本核对结论新版待安装/,
+    /安装包版本1.4.1本机安装状态已安装（版本 1.4.0）版本核对结论安装包版本较新/,
   );
   await click(".drawer .dialoghead button");
   await click(".review .clean-row .clean-actions button:last-child");
@@ -162,12 +164,9 @@ test("rows compare versions, including unknown and same-version packages", async
   assert.match(q(".safe.clean-group").textContent, /与当前版一致/);
   assert.match(
     q(".review .clean-version").textContent,
-    /1.4.1 · 本机已装 1.4.0（新版待安装）/,
+    /1.4.1 · 本机已装 1.4.0（安装包版本较新）/,
   );
-  assert.match(
-    q(".locked .clean-version").textContent,
-    /包版本未识别 · 本机已装 1.4.0/,
-  );
+  assert.match(q(".locked .clean-version").textContent, /本机已装 1.4.0/);
 });
 test("cancel never persists skip, every new dialog defaults to recycle and receipt retains skipped items", async (t) => {
   const db = await render(t);
@@ -316,13 +315,10 @@ test("installer comparison keeps the known side in the row even without a matchi
     },
   ];
   await click(start);
-  assert.match(
-    q(".safe .clean-version").textContent,
-    /包版本未识别 · 本机已装 1.4.0/,
-  );
+  assert.match(q(".safe .clean-version").textContent, /本机已装 1.4.0/);
   assert.match(
     q(".review .clean-version").textContent,
-    /安装包 1.9.13 · 本机版本未识别/,
+    /安装包 1.9.13 · 本机已装，版本未识别/,
   );
 });
 
@@ -345,4 +341,85 @@ test("drive totals use byte counts and allocate rounding without inventing space
       .segments[0].share,
     0,
   );
+});
+
+test("cleanup reasons, default selection and disk totals use the same scan result", async (t) => {
+  const db = await render(t);
+  const reasons = [
+    "下载中断残片 · 可安心清理",
+    "未在本机找到该软件（疑似已卸载）· 闲置 4 个月",
+    "更新完成后的留底缓存（闲置 9 天）",
+    "近期下载，可能尚未安装，删除后该软件可能重新下载",
+    "已闲置 18 天 · 独立安装包，删除不影响软件使用",
+  ];
+  db.scan = () =>
+    reasons.map((reason, i) => ({
+      ...rows[0],
+      id: String(i),
+      kind: i === 0 ? "fragment" : "package",
+      installation: "missing",
+      tier: i < 3 ? "safe" : "review",
+      app: "粉笔学生端",
+      company_name: "粉笔科技",
+      product_name: "粉笔学生端",
+      path: "D:\\fenbi-student-updater\\" + i + ".exe",
+      installed_version: null,
+      relation: "unknown",
+      reason,
+      checks: [reason],
+    }));
+  await click(start);
+  const items = [...document.querySelectorAll(".clean-row")];
+  assert.equal(items.length, 5);
+  items.forEach((item, i) => {
+    assert.ok(item.textContent.includes(reasons[i]));
+    assert.equal(item.querySelector("input").checked, i < 3);
+    assert.equal(item.textContent.includes("可能尚未安装"), i === 3);
+    assert.doesNotMatch(item.textContent, /本机版本未识别/);
+  });
+  assert.match(
+    q(".safe .clean-row:nth-child(4)").textContent,
+    /安装包 1.3.2 · 更新完成后的留底缓存/,
+  );
+  assert.match(q(".drive-ring").textContent, /50.0 MB/);
+  assert.match(
+    q(".drive-list button").title,
+    /可安心清理 30.0 MB · 需确认留存 20.0 MB/,
+  );
+  assert.match(q(clean).textContent, /30.0 MB/);
+  await click(".safe .clean-row");
+  assert.match(
+    q(".clean-versions").textContent,
+    /本机安装状态未在本机找到该软件（可能已卸载）开发商粉笔科技产品信息粉笔学生端/,
+  );
+  assert.match(q(".drawer").textContent, /fenbi-student-updater/);
+  assert.equal(
+    q(".clean-guidance").textContent,
+    "这是独立安装文件，不是软件本体；删除不会让软件打不开，默认移入回收站随时可还原。",
+  );
+});
+
+test("old program folders have distinct advice and no installer reassurance", async (t) => {
+  const db = await render(t);
+  db.scan = () => [
+    {
+      ...rows[1],
+      kind: "old",
+      path: "D:\\剪映\\Apps\\1.2.0",
+      package_version: "1.2.0",
+      relation: "older",
+    },
+  ];
+  await click(start);
+  assert.equal(q(".review .clean-row input").checked, false);
+  await click(".review .clean-row");
+  assert.match(
+    q(".clean-versions").textContent,
+    /历史版本1.2.0本机安装状态已安装（版本 1.4.0）/,
+  );
+  assert.equal(
+    q(".clean-guidance").textContent,
+    "这是保留的历史旧版程序文件夹，请确认软件当前版本运行正常后再清理。",
+  );
+  assert.doesNotMatch(q(".drawer").textContent, /独立安装文件/);
 });

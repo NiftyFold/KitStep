@@ -47,6 +47,7 @@ fn installer_metadata_and_version_relations_are_conservative() {
     assert_eq!(find("Orca").relation, Relation::Newer);
     assert_eq!(find("Orca").tier, Tier::Review);
     assert_eq!(find("Cherry Studio").relation, Relation::Same);
+    assert_eq!(find("Cherry Studio").tier, Tier::Review);
     assert_eq!(find("Termius").relation, Relation::Older);
     assert_eq!(find("Termius").package_version.as_deref(), Some("1.9.0"));
     assert_eq!(find("Blank").package_version, None);
@@ -134,6 +135,8 @@ impl Sandbox {
             ctx: ContextData {
                 folders,
                 apps: vec![],
+                hints: vec![],
+                index_complete: true,
                 processes: vec![],
                 ignored: HashSet::new(),
             },
@@ -142,6 +145,7 @@ impl Sandbox {
     fn app(&mut self, path: &str, name: &str) {
         self.ctx.apps.push(App {
             root: self.root.join(path),
+            publisher: None,
             name: name.into(),
             version: normalize("2.0.0"),
             icon: None,
@@ -192,10 +196,15 @@ fn cross_drive_index_versions_and_cooldown() {
     s.file("Local/orca-updater/pending/old.exe", 1, 8);
     let items = s.scan(false);
     assert_eq!(items.len(), 6);
-    for name in ["setup-1.9.9.exe", "setup-2.0.0.exe", "old.exe"] {
+    for name in ["setup-1.9.9.exe", "setup-2.0.0.exe"] {
         assert_eq!(tier(&items, name), Tier::Safe);
     }
-    for name in ["orca-2.1.0.exe", "setup-2.0.0.1.exe", "installer.exe"] {
+    for name in [
+        "old.exe",
+        "orca-2.1.0.exe",
+        "setup-2.0.0.1.exe",
+        "installer.exe",
+    ] {
         assert_eq!(tier(&items, name), Tier::Review);
     }
 }
@@ -287,7 +296,7 @@ fn hotspot_deduplicates_and_requires_review() {
     s.file("Common/Other/a/b/c/patch/deep.zip", 11, 12);
     let items = s.scan(false);
     assert_eq!(items.len(), 3, "{items:?}");
-    assert_eq!(tier(&items, "old.exe"), Tier::Safe);
+    assert_eq!(tier(&items, "old.exe"), Tier::Review);
     assert_eq!(tier(&items, "a.zip"), Tier::Review);
     assert_eq!(tier(&items, "Setup-1.0.exe"), Tier::Review);
 }
@@ -576,4 +585,345 @@ fn installer_rows_keep_each_known_version_and_only_match_unambiguous_apps() {
             .filter(|item| item.kind == Kind::Download)
             .all(|item| item.installed_version.is_none())
     );
+}
+
+#[test]
+fn product_fields_drop_shell_noise_and_keep_localized_identity() {
+    use crate::version::ProductInfo;
+    for shell in [
+        "Setup",
+        "Installer",
+        "NSIS",
+        "Nullsoft",
+        "Inno Setup",
+        "Squirrel",
+        "Electron",
+        "Windows Installer",
+        "Bootstrap",
+        "安装程序",
+        "Nullsoft Scriptable Install System",
+    ] {
+        let mut info = ProductInfo::default();
+        info.fill(|_| Some(format!(" {shell} ")));
+        assert!(
+            info.product_name.is_none()
+                && info.company_name.is_none()
+                && info.file_description.is_none()
+        );
+    }
+    let mut info = ProductInfo::default();
+    info.fill(|k| {
+        Some(
+            match k {
+                "ProductName" => " 粉笔学生端 ",
+                "CompanyName" => "粉笔科技",
+                "FileDescription" => "粉笔学生端 Setup",
+                "FileVersion" => "2.1.3",
+                _ => "0.0.0",
+            }
+            .into(),
+        )
+    });
+    assert_eq!(info.product_name.as_deref(), Some("粉笔学生端"));
+    assert_eq!(info.company_name.as_deref(), Some("粉笔科技"));
+    assert_eq!(info.version.as_deref(), Some("2.1.3"));
+    let mut s = Sandbox::new();
+    s.app("Apps/Client", "粉笔学生端");
+    s.ctx.apps[0].publisher = info.company_name.clone();
+    let root = s.root.join("Local/fenbi-student-updater");
+    let identify = |info: &ProductInfo| {
+        let e = Evidence::new("fenbi-student", &root.join("installer.exe"), info);
+        s.ctx.identify(&root, &e)
+    };
+    for _ in 0..2 {
+        let (app, state) = identify(&info);
+        assert_eq!(state, Installation::Installed);
+        assert_eq!(app.unwrap().version, normalize("2.0.0"));
+        info.product_name = None;
+    }
+    info.file_description = None;
+    assert_eq!(identify(&info).1, Installation::Uncertain);
+}
+
+#[test]
+fn fragments_are_limited_to_cold_large_first_layer_files() {
+    let mut s = Sandbox::new();
+    for (path, size, age) in [
+        (
+            "Local/kimi-desktop-updater/pending/temp-Kimi-Setup-3.1.3.exe",
+            10,
+            2,
+        ),
+        ("Local/App/Update/setup.exe.part", 11, 2),
+        ("Local/App/Update/partial.crdownload", 11, 2),
+        ("Local/App/Update/patch.partial", 11, 2),
+        ("Local/App/Update/tmp-payload", 11, 2),
+        ("Local/App/Update/cache.tmp", 11, 2),
+        ("Local/App/Update/tiny.part", 9, 2),
+        ("Local/App/Update/temp-fresh.exe", 10, 0),
+        ("Local/App/Update/fresh.part", 10, 0),
+        ("Local/App/AutoUpdater/temp-other.exe", 10, 40),
+        ("Local/relocated/temp-user.exe", 10, 40),
+    ] {
+        s.file(path, size, age);
+    }
+    let items = s.scan(true);
+    assert_eq!(items.len(), 8, "{items:?}");
+    assert_eq!(
+        items
+            .iter()
+            .filter(|i| i.tier == Tier::Safe && i.reason == "下载中断残片 · 可安心清理")
+            .count(),
+        6
+    );
+    assert_eq!(
+        items
+            .iter()
+            .find(|i| i.app == "kimi-desktop")
+            .unwrap()
+            .package_version
+            .as_deref(),
+        Some("3.1.3")
+    );
+    assert_eq!(tier(&items, "temp-other.exe"), Tier::Review);
+    assert_eq!(tier(&items, "temp-user.exe"), Tier::Review);
+    s.ctx
+        .processes
+        .push(norm(&s.root.join("Local/App/Update.exe")));
+    assert_eq!(tier(&s.scan(false), "setup.exe.part"), Tier::Locked);
+}
+
+#[test]
+fn abandoned_packages_require_missing_installation_across_all_sources() {
+    let mut s = Sandbox::new();
+    s.file(
+        "Local/edge-drop-updater/pending/Edge-Drop-Setup-0.3.0.exe",
+        12,
+        31,
+    );
+    s.file("Local/stone-exam-ui-updater/installer.exe", 12, 120);
+    s.file("Local/Other/Update/Setup-4.1.exe", 12, 29);
+    let items = s.scan(false);
+    assert_eq!(items.len(), 3);
+    assert_eq!(items.iter().filter(|i| i.tier == Tier::Safe).count(), 2);
+    assert!(items.iter().any(|i| i.reason.ends_with("闲置 31 天")));
+    assert!(items.iter().any(|i| i.reason.ends_with("闲置 4 个月")));
+    assert_eq!(tier(&items, "Setup-4.1.exe"), Tier::Review);
+    let mut engine = s.engine();
+    let id = engine
+        .items
+        .values()
+        .find(|i| i.app == "edge-drop")
+        .unwrap()
+        .id
+        .clone();
+    let target = s.file("Apps/Example/client.exe", 1, 90);
+    identity::add_links(
+        &s.ctx.folders,
+        &mut s.ctx.hints,
+        vec![("Edge Drop".into(), target)],
+    );
+    let check = |s: &Sandbox| {
+        let item = s
+            .scan(false)
+            .into_iter()
+            .find(|i| label(&i.path).starts_with("Edge-"))
+            .unwrap();
+        assert_eq!(item.installation, Installation::Installed);
+        assert_eq!(item.tier, Tier::Review);
+        assert!(!item.reason.contains("已卸载"));
+    };
+    check(&s);
+    let result = engine
+        .execute(&mut s.ctx, vec![id], Mode::Permanent, || Ok(vec![]))
+        .unwrap();
+    assert_eq!(result.skipped.len(), 1);
+    s.ctx.hints.clear();
+    s.file("Local/Programs/Edge Drop/client.exe", 1, 5);
+    assert!(identity::programs(&s.ctx.folders, &mut s.ctx.hints));
+    check(&s);
+    s.ctx.hints.clear();
+    s.ctx.index_complete = false;
+    assert_eq!(
+        tier(&s.scan(false), "Edge-Drop-Setup-0.3.0.exe"),
+        Tier::Review
+    );
+    s.ctx.index_complete = true;
+    s.app("Elsewhere/Client", "Edge Drop");
+    s.ctx.apps[0].version = None;
+    check(&s);
+}
+
+#[test]
+fn root_caches_and_pending_packages_have_distinct_cooldowns() {
+    let mut s = Sandbox::new();
+    for (name, age) in [("early", 6), ("cold", 8), ("long", 40)] {
+        s.file(&format!("Local/{name}-updater/installer.exe"), 1, age);
+        s.file(
+            &format!("Local/{name}-updater/pending/installer.exe"),
+            1,
+            age,
+        );
+    }
+    s.app("Elsewhere/Other", "Edge Drop");
+    s.file(
+        "Local/slug-updater/pending/Edge-Drop-Setup-2.1.0.exe",
+        11,
+        3,
+    );
+    let items = s.scan(false);
+    let find = |app: &str, pending: bool| {
+        items
+            .iter()
+            .find(|i| i.app == app && i.path.ends_with("pending/installer.exe") == pending)
+            .unwrap()
+    };
+    assert_eq!(find("early", false).tier, Tier::Review);
+    assert_eq!(find("cold", false).tier, Tier::Safe);
+    assert_eq!(
+        find("cold", false).reason,
+        "更新完成后的留底缓存（闲置 8 天）"
+    );
+    assert_eq!(
+        find("cold", true).reason,
+        "已闲置 8 天 · 独立安装包，删除不影响软件使用"
+    );
+    assert_eq!(find("long", true).tier, Tier::Safe);
+    assert_eq!(
+        find("early", true).reason,
+        "近期下载，可能尚未安装，删除后该软件可能重新下载"
+    );
+    assert_eq!(
+        items
+            .iter()
+            .filter(|i| i.reason.contains("可能尚未安装"))
+            .count(),
+        2
+    );
+    assert_eq!(find("Edge Drop", false).relation, Relation::Newer);
+}
+
+#[test]
+fn exact_thresholds_are_protected() {
+    use Installation::Missing;
+    let day = 86400;
+    assert!(!scan::cold_fragment(day, 10 * MB));
+    assert!(scan::cold_fragment(day + 1, 10 * MB));
+    let package = |path: &str, seconds| {
+        scan::classify(
+            Kind::Package,
+            Path::new(path),
+            Relation::Unknown,
+            Missing,
+            seconds,
+            true,
+        )
+        .0
+    };
+    assert_eq!(package("a-updater/installer.exe", 7 * day), Tier::Review);
+    assert_eq!(package("a-updater/installer.exe", 7 * day + 1), Tier::Safe);
+    assert_eq!(package("pending/installer.exe", 30 * day), Tier::Review);
+    assert_eq!(package("pending/installer.exe", 30 * day + 1), Tier::Safe);
+}
+
+#[cfg(windows)]
+#[test]
+fn installer_resources_supply_identity_version_and_icon_without_running_it() {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::System::LibraryLoader::*;
+    fn wide(s: &str) -> Vec<u8> {
+        s.encode_utf16()
+            .chain([0])
+            .flat_map(u16::to_le_bytes)
+            .collect()
+    }
+    // Build a minimal VERSIONINFO tree with a Simplified Chinese translation.
+    fn block(name: &str, text: bool, value: &[u8], children: &[Vec<u8>]) -> Vec<u8> {
+        let mut b = vec![0, 0];
+        b.extend(((value.len() / if text { 2 } else { 1 }) as u16).to_le_bytes());
+        b.extend((text as u16).to_le_bytes());
+        b.extend(wide(name));
+        for part in std::iter::once(value).chain(children.iter().map(Vec::as_slice)) {
+            b.resize(b.len().next_multiple_of(4), 0);
+            b.extend(part);
+        }
+        let len = b.len() as u16;
+        b[..2].copy_from_slice(&len.to_le_bytes());
+        b
+    }
+    let table = block(
+        "080404B0",
+        true,
+        &[],
+        &[
+            block("ProductName", true, &wide("粉笔学生端"), &[]),
+            block("CompanyName", true, &wide("粉笔科技"), &[]),
+            block("FileDescription", true, &wide("NSIS"), &[]),
+            block("ProductVersion", true, &wide("1.2.3"), &[]),
+        ],
+    );
+    let mut fixed = [0u8; 52];
+    fixed[..4].copy_from_slice(&0xfeef04bdu32.to_le_bytes());
+    let version = block(
+        "VS_VERSION_INFO",
+        false,
+        &fixed,
+        &[
+            block("StringFileInfo", true, &[], &[table]),
+            block(
+                "VarFileInfo",
+                true,
+                &[],
+                &[block("Translation", false, &[4, 8, 176, 4], &[])],
+            ),
+        ],
+    );
+    let mut s = Sandbox::new();
+    let file = s.file("Local/fenbi-student-updater/installer.exe", 0, 0);
+    fs::copy(std::env::current_exe().unwrap(), &file).unwrap();
+    let path: Vec<_> = file.as_os_str().encode_wide().chain([0]).collect();
+    let ico = include_bytes!("../../../../src-tauri/icons/icon.ico");
+    let len = u32::from_le_bytes(ico[14..18].try_into().unwrap()) as usize;
+    let offset = u32::from_le_bytes(ico[18..22].try_into().unwrap()) as usize;
+    let mut group = vec![0, 0, 1, 0, 1, 0];
+    group.extend(&ico[6..18]);
+    group.extend([1, 0]);
+    // Replace resources on the disposable copy only.
+    unsafe {
+        let handle = BeginUpdateResourceW(path.as_ptr(), 1);
+        assert!(!handle.is_null());
+        for (kind, data) in [
+            (16, version.as_slice()),
+            (3, &ico[offset..offset + len]),
+            (14, group.as_slice()),
+        ] {
+            assert_ne!(
+                UpdateResourceW(
+                    handle,
+                    kind as *const u16,
+                    std::ptr::without_provenance(1),
+                    0x0804,
+                    data.as_ptr().cast(),
+                    data.len() as u32
+                ),
+                0
+            );
+        }
+        assert_ne!(EndUpdateResourceW(handle, 0), 0);
+    }
+    let item = s.scan(false).pop().unwrap();
+    assert_eq!(item.app, "粉笔学生端");
+    assert_eq!(item.company_name.as_deref(), Some("粉笔科技"));
+    assert_eq!(item.file_description, None);
+    assert_eq!(item.package_version.as_deref(), Some("1.2.3"));
+    assert!(
+        item.icon
+            .as_deref()
+            .is_some_and(|s| s.starts_with("data:image/png;base64,"))
+    );
+    s.app("Elsewhere/Student", "粉笔学生端");
+    let item = s.scan(false).pop().unwrap();
+    assert_eq!(item.installation, Installation::Installed);
+    assert_eq!(item.installed_version.as_deref(), Some("2.0.0"));
+    assert_eq!(item.relation, Relation::Older);
 }

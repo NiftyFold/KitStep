@@ -62,13 +62,23 @@ pub(crate) struct Record {
     uninstall: Option<String>,
     pub(crate) name: String,
     pub(crate) dir: PathBuf,
+    pub(crate) publisher: Option<String>,
     pub(crate) icon: Option<PathBuf>,
     mode: InstallMode,
     links: Vec<(String, String)>,
     pub(crate) version: Option<String>,
 }
-#[cfg(windows)]
 pub(crate) fn registry() -> Vec<Record> {
+    registry_index()
+        .0
+        .into_iter()
+        .filter(|r| !r.dir.as_os_str().is_empty())
+        .collect()
+}
+
+#[cfg(windows)]
+pub(crate) fn registry_index() -> (Vec<Record>, bool) {
+    let mut complete = true;
     use winreg::{RegKey, enums::*};
     let mut records = Vec::new();
     for (hive, mode) in [
@@ -76,14 +86,20 @@ pub(crate) fn registry() -> Vec<Record> {
         (HKEY_LOCAL_MACHINE, InstallMode::SystemInstaller),
     ] {
         for view in [KEY_WOW64_64KEY, KEY_WOW64_32KEY] {
-            let Ok(root) = RegKey::predef(hive).open_subkey_with_flags(
+            let root = match RegKey::predef(hive).open_subkey_with_flags(
                 r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
                 KEY_READ | view,
-            ) else {
-                continue;
+            ) {
+                Ok(root) => root,
+                Err(err) => {
+                    complete &= err.kind() == std::io::ErrorKind::NotFound;
+                    continue;
+                }
             };
-            for id in root.enum_keys().flatten() {
-                let Ok(item) = root.open_subkey_with_flags(id, KEY_READ | view) else {
+            for id in root.enum_keys() {
+                let Ok(item) = id.and_then(|id| root.open_subkey_with_flags(id, KEY_READ | view))
+                else {
+                    complete = false;
                     continue;
                 };
                 let get = |key: &str| {
@@ -99,18 +115,17 @@ pub(crate) fn registry() -> Vec<Record> {
                         PathBuf::from(s.split(',').next().unwrap_or("").trim().trim_matches('"'))
                     })
                     .filter(|p| is_exe(p));
-                let Some(dir) = get("InstallLocation")
+                let dir = get("InstallLocation")
                     .map(|s| PathBuf::from(s.trim().trim_matches('"')))
                     .or_else(|| Some(icon.as_ref()?.parent()?.to_owned()))
-                else {
-                    continue;
-                };
+                    .unwrap_or_default();
                 let links = ["URLInfoAbout", "HelpLink"]
                     .into_iter()
                     .filter_map(|k| Some((k.into(), get(k)?)))
                     .collect();
                 records.push(Record {
                     uninstall: get("UninstallString"),
+                    publisher: get("Publisher"),
                     name,
                     dir,
                     icon,
@@ -121,11 +136,11 @@ pub(crate) fn registry() -> Vec<Record> {
             }
         }
     }
-    records
+    (records, complete)
 }
 #[cfg(not(windows))]
-pub(crate) fn registry() -> Vec<Record> {
-    vec![]
+pub(crate) fn registry_index() -> (Vec<Record>, bool) {
+    (vec![], false)
 }
 
 /// Match the actual installation and hive. A similar display name alone must

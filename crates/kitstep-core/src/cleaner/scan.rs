@@ -6,8 +6,9 @@ use std::{
 };
 
 const MIN: u64 = 10 * 1024 * 1024;
-const WEEK: u64 = 7 * 86400;
-const PENDING: &str = "可能尚未安装，删除后该软件可能重新下载";
+const DAY: u64 = 86400;
+const WEEK: u64 = 7 * DAY;
+const PENDING: &str = "近期下载，可能尚未安装，删除后该软件可能重新下载";
 const KNOWN: &[(&str, &str)] = &[
     ("JianyingPro", "剪映专业版"),
     ("Netease/CloudMusic", "网易云音乐"),
@@ -49,6 +50,22 @@ fn package(p: &Path, download: bool) -> bool {
     matches!(e.as_str(), "exe" | "msi" | "msix" | "msixbundle")
         || (!download && matches!(e.as_str(), "nupkg" | "7z" | "zip" | "cab" | "msp"))
 }
+pub(super) fn cold_fragment(age: u64, size: u64) -> bool {
+    age > DAY && size >= MIN
+}
+fn fragment(p: &Path) -> bool {
+    let file = label(p).to_lowercase();
+    matches!(ext(p).as_str(), "part" | "crdownload" | "partial" | "tmp")
+        || file.starts_with("temp-")
+        || file.starts_with("tmp-")
+}
+fn retained(path: &Path) -> bool {
+    label(path).eq_ignore_ascii_case("installer.exe")
+        && path
+            .parent()
+            .is_some_and(|p| label(p).to_lowercase().ends_with("-updater"))
+}
+
 fn setup(p: &Path) -> bool {
     let name = label(p).to_lowercase();
     ["install", "setup", "upgrade", "patch", "update"]
@@ -120,7 +137,12 @@ fn metadata_version(info: &Path, package: &Path, folders: &Folders) -> Option<Co
         .or_else(|| name.and_then(|n| filename_version(Path::new(n))))
 }
 
-fn package_version(p: &Path, kind: Kind, folders: &Folders) -> Option<Comparable> {
+fn package_version(
+    p: &Path,
+    kind: Kind,
+    folders: &Folders,
+    info: &crate::version::ProductInfo,
+) -> Option<Comparable> {
     if kind == Kind::Old {
         return history_version(p, !label(p).to_lowercase().starts_with("app-"));
     }
@@ -136,7 +158,11 @@ fn package_version(p: &Path, kind: Kind, folders: &Folders) -> Option<Comparable
         }
     }
     // Conflicting sources must never make a newer package look obsolete.
-    version.max(binary_version(p))
+    version.max(if ext(p) == "exe" {
+        info.version.as_deref().and_then(valid)
+    } else {
+        binary_version(p)
+    })
 }
 
 fn seconds(t: SystemTime) -> u64 {
@@ -367,7 +393,18 @@ impl Scan<'_> {
         let jy = label(root).eq_ignore_ascii_case("jianyingpro") || name.contains("剪映");
 
         if electron {
-            self.add(&root.join("installer.exe"), root, name, Kind::Package)?;
+            for path in entries(root) {
+                self.check()?;
+                if fragment(&path) {
+                    self.add(&path, root, name, Kind::Fragment)?;
+                } else if retained(&path)
+                    || (package(&path, true)
+                        && setup(&path)
+                        && !helper(&label(&path).to_lowercase()))
+                {
+                    self.add(&path, root, name, Kind::Package)?;
+                }
+            }
         }
         for dir in [
             "Update",
@@ -419,6 +456,7 @@ impl Scan<'_> {
                             )?;
                         }
                     }
+                    _ if fragment(&path) => self.add(&path, root, name, Kind::Fragment)?,
                     _ if package(&path, false) && ext(&path) != "nupkg" => {
                         let file = label(&path).to_ascii_lowercase();
                         let strong = electron && dir == "pending"
@@ -544,27 +582,25 @@ impl Scan<'_> {
         let Ok(meta) = fs::symlink_metadata(path) else {
             return Ok(());
         };
-        if (kind == Kind::Old) != meta.is_dir()
-            || ctx
-                .apps
-                .iter()
-                .any(|a| a.icon.as_ref().is_some_and(|p| norm(p) == key))
-        {
+        if (kind == Kind::Old) != meta.is_dir() || ctx.is_target(path) {
             return Ok(());
         }
         let modified = meta.modified().map(seconds).unwrap_or(0);
-        let cold = modified != 0 && seconds(SystemTime::now()).saturating_sub(modified) > WEEK;
-        if dl && (!cold || meta.len() < MIN) {
+        let age = if modified == 0 {
+            0
+        } else {
+            seconds(SystemTime::now()).saturating_sub(modified)
+        };
+        if dl && (age <= WEEK || meta.len() < MIN) {
             return Ok(());
         }
-        let app = ctx.owner(owner, name);
-        let name = app.map_or(name, |a| &a.name);
-        let (stamp, locked) = match ctx.folders.inspect(path, dl, self.cancel) {
-            Ok(stamp) => (
-                stamp,
-                busy(&ctx.processes, path, owner, name)
-                    || app.is_some_and(|a| busy(&ctx.processes, path, &a.root, name)),
-            ),
+        self.seen.insert(key);
+        // Don't let the subsequent heuristic pass rediscover a fresh download.
+        if kind == Kind::Fragment && !cold_fragment(age, meta.len()) {
+            return Ok(());
+        }
+        let (stamp, inaccessible) = match ctx.folders.inspect(path, dl, self.cancel) {
+            Ok(stamp) => (stamp, false),
             Err(e) if e.to_string() == BUSY => (
                 Stamp {
                     bytes: meta.len(),
@@ -574,29 +610,32 @@ impl Scan<'_> {
             ),
             Err(_) => return Ok(()),
         };
-        self.seen.insert(key);
-        let mut checks = vec![];
+        #[cfg(windows)]
+        let info = if !inaccessible && kind != Kind::Old && ext(path) == "exe" {
+            crate::version::pe::metadata(path).unwrap_or_default()
+        } else {
+            Default::default()
+        };
+        #[cfg(not(windows))]
+        let info = crate::version::ProductInfo::default();
+        let evidence = Evidence::new(name, path, &info);
+        let (app, installation) = ctx.identify(owner, &evidence);
+        let name = app
+            .map(|a| a.name.as_str())
+            .or(info.product_name.as_deref())
+            .or(info.file_description.as_deref())
+            .unwrap_or(name);
+        let locked = inaccessible
+            || busy(&ctx.processes, path, owner, name)
+            || app
+                .is_some_and(|a| a.root.is_absolute() && busy(&ctx.processes, path, &a.root, name));
         let installed = app.and_then(|a| ctx.installed(a));
         let package = if locked {
             filename_version(path)
         } else {
-            package_version(path, kind, &ctx.folders)
+            package_version(path, kind, &ctx.folders, &info)
         };
-        // A downloaded filename can identify the app for display, but must
-        // never authorize cleanup or change the safety classification.
-        let display_version = installed.clone().or_else(|| {
-            if !matches!(kind, Kind::Download | Kind::Possible) {
-                return None;
-            }
-            let stem = path.file_stem()?.to_str()?;
-            static COMPOUND: LazyLock<regex::Regex> = LazyLock::new(|| {
-                regex::Regex::new(r"(?i)^(.+?)[ _.\-]+v?\d+(?:\.\d+){1,3}(?:$|[ _.\-])").unwrap()
-            });
-            let captures = COMPOUND.captures(stem)?;
-            ctx.owner(owner, &captures[1])
-                .and_then(|app| ctx.installed(app))
-        });
-        let relation = match (&package, &display_version) {
+        let relation = match (&package, &installed) {
             (Some(v), Some(active)) => match v.cmp(active) {
                 std::cmp::Ordering::Less => Relation::Older,
                 std::cmp::Ordering::Equal => Relation::Same,
@@ -604,29 +643,22 @@ impl Scan<'_> {
             },
             _ => Relation::Unknown,
         };
-        let (tier, reason) = match kind {
-            Kind::Old => (Tier::Review, "旧版本程序目录，请确认不再需要"),
-            Kind::Possible => (Tier::Review, "疑似更新包，请核对用途"),
-            Kind::Download => (Tier::Review, "位于个人下载目录，请确认非手动收藏"),
-            _ => match relation {
-                Relation::Older => (Tier::Safe, "旧版残留"),
-                Relation::Same => (Tier::Safe, "与当前版一致"),
-                Relation::Newer => (Tier::Review, "新版待安装，删除后该软件可能重新下载"),
-                Relation::Unknown if cold && package.is_none() => {
-                    (Tier::Safe, "超过 7 天未修改的更新缓存")
-                }
-                Relation::Unknown => (Tier::Review, PENDING),
-            },
+        let (tier, reason) = if locked {
+            (Tier::Locked, BUSY.into())
+        } else {
+            classify(
+                kind,
+                path,
+                relation,
+                installation,
+                age,
+                modified != 0 && (installed.is_none() || relation == Relation::Newer),
+            )
         };
-        checks.push(reason.into());
-        checks.push(
-            if cold {
-                "超过 7 天未修改"
-            } else {
-                "近期修改或时间未知"
-            }
-            .into(),
-        );
+        let mut checks = if locked { vec![] } else { vec![reason.clone()] };
+        if modified != 0 {
+            checks.push(format!("距上次修改 {} 天", age / DAY));
+        }
         checks.push(
             if locked {
                 BUSY
@@ -643,6 +675,11 @@ impl Scan<'_> {
                     .entry(p.clone())
                     .or_insert_with(|| crate::icons::installed_icon(p))
                     .clone()
+            })
+            .or_else(|| {
+                (!inaccessible && kind != Kind::Old && ext(path) == "exe")
+                    .then(|| crate::icons::installed_icon(path))
+                    .flatten()
             });
         self.items.push(Item {
             id: uuid::Uuid::new_v4().to_string(),
@@ -650,18 +687,82 @@ impl Scan<'_> {
             path: path.components().collect(),
             bytes: stamp.bytes,
             modified,
-            tier: if locked { Tier::Locked } else { tier },
-            reason: if locked { BUSY } else { reason }.into(),
+            tier,
+            reason,
+            installation,
+            evidence,
+            product_name: info.product_name,
+            company_name: info
+                .company_name
+                .or_else(|| app.and_then(|a| a.publisher.clone())),
+            file_description: info.file_description,
             checks,
             icon,
             stamp,
             owner: owner.into(),
-            installed_version: display_version.map(|v| v.to_string()),
+            installed_version: installed.as_ref().map(|v| v.to_string()),
             package_version: package.map(|v| v.to_string()),
             relation,
             installed,
             kind,
         });
         Ok(())
+    }
+}
+
+pub(super) fn classify(
+    kind: Kind,
+    path: &Path,
+    relation: Relation,
+    installation: Installation,
+    age: u64,
+    warn_pending: bool,
+) -> (Tier, String) {
+    let days = age / DAY;
+    let pending = path
+        .parent()
+        .is_some_and(|p| label(p).eq_ignore_ascii_case("pending"));
+    match kind {
+        Kind::Old => (Tier::Review, "旧版本程序目录，请确认不再需要".into()),
+        Kind::Possible => (Tier::Review, "疑似更新包，请核对用途".into()),
+        Kind::Download => (Tier::Review, "位于个人下载目录，请确认非手动收藏".into()),
+        Kind::Fragment => (Tier::Safe, "下载中断残片 · 可安心清理".into()),
+        Kind::Package if retained(path) && age <= WEEK => (
+            Tier::Review,
+            "更新缓存尚未确认超过 7 天，建议暂时保留".into(),
+        ),
+        _ if relation == Relation::Older => (Tier::Safe, "旧版残留".into()),
+        _ if relation == Relation::Same => (Tier::Safe, "与当前版一致".into()),
+        Kind::Package
+            if installation == Installation::Missing
+                && age > 30 * DAY
+                && matches!(
+                    ext(path).as_str(),
+                    "exe" | "msi" | "msix" | "msixbundle" | "msp"
+                ) =>
+        {
+            let idle = if days < 60 {
+                format!("{days} 天")
+            } else {
+                format!("{} 个月", days / 30)
+            };
+            (
+                Tier::Safe,
+                format!("未在本机找到该软件（疑似已卸载）· 闲置 {idle}"),
+            )
+        }
+        Kind::Package if retained(path) && age > WEEK && relation != Relation::Newer => (
+            Tier::Safe,
+            format!("更新完成后的留底缓存（闲置 {days} 天）"),
+        ),
+        _ if pending && warn_pending && age <= WEEK => (Tier::Review, PENDING.into()),
+        _ if !package(path, true) && ext(path) != "msp" => {
+            (Tier::Review, "更新文件，请核对用途".into())
+        }
+        _ if age > WEEK => (
+            Tier::Review,
+            format!("已闲置 {days} 天 · 独立安装包，删除不影响软件使用"),
+        ),
+        _ => (Tier::Review, "独立安装包，请确认是否保留".into()),
     }
 }

@@ -37,10 +37,15 @@ type ScanProgress = {
 const relations = {
   older: "旧版残留",
   same: "与当前版一致",
-  newer: "新版待安装",
+  newer: "安装包版本较新",
   unknown: "版本信息不足，无法比较",
 };
 type Item = {
+  installation: "installed" | "missing" | "uncertain";
+  kind: "old" | "squirrel" | "package" | "fragment" | "possible" | "download";
+  product_name: string | null;
+  file_description: string | null;
+  company_name: string | null;
   package_version: string | null;
   installed_version: string | null;
   relation: keyof typeof relations;
@@ -69,23 +74,82 @@ const date = (seconds: number) =>
 const file = (item: Item) => item.path.split(/[\\/]/).pop();
 const listIgnored = () => invoke<Ignored[]>("cleaner_ignored");
 
+function status(item: Item) {
+  if (item.installed_version)
+    return "已安装（版本 " + item.installed_version + "）";
+  if (item.installation === "installed") return "已安装（版本未识别）";
+  if (item.installation === "missing")
+    return "未在本机找到该软件（可能已卸载）";
+  return "未能确认安装状态";
+}
+
 function comparison(item: Item) {
   const pkg = item.package_version
-    ? "安装包 " + item.package_version
-    : "包版本未识别";
+    ? (item.kind === "old" ? "历史版本 " : "安装包 ") + item.package_version
+    : "";
   const installed = item.installed_version
     ? "本机已装 " + item.installed_version
-    : "本机版本未识别";
-  const days = Math.floor((Date.now() / 1000 - item.modified) / 86400);
-  const age =
-    !item.package_version && item.tier === "safe" && item.modified && days >= 7
-      ? days + " 天前的更新缓存 · "
-      : "";
+    : "";
+  if (
+    item.tier === "safe" &&
+    (item.kind === "fragment" || item.relation === "unknown")
+  ) {
+    return [pkg, installed, item.reason].filter(Boolean).join(" · ");
+  }
   const conclusion =
     item.relation && item.relation !== "unknown"
       ? "（" + relations[item.relation] + "）"
       : "";
-  return age + pkg + " · " + installed + conclusion;
+  return (
+    [
+      pkg,
+      installed ||
+        (item.installation === "installed" ? "本机已装，版本未识别" : ""),
+    ]
+      .filter(Boolean)
+      .join(" · ") + conclusion
+  );
+}
+
+function FileDetails({ item }: { item: Item }) {
+  const old = item.kind === "old";
+  const product = item.product_name || item.file_description;
+  const tentative = /\.(?:zip|7z|cab)$/i.test(item.path);
+  return (
+    <>
+      <dl className="clean-versions">
+        <dt>{old ? "历史版本" : "安装包版本"}</dt>
+        <dd>{item.package_version || "未识别"}</dd>
+        <dt>本机安装状态</dt>
+        <dd>{status(item)}</dd>
+        {item.relation !== "unknown" && (
+          <>
+            <dt>版本核对结论</dt>
+            <dd>{relations[item.relation]}</dd>
+          </>
+        )}
+        {item.company_name && (
+          <>
+            <dt>开发商</dt>
+            <dd>{item.company_name}</dd>
+          </>
+        )}
+        {product && (
+          <>
+            <dt>产品信息</dt>
+            <dd>{product}</dd>
+          </>
+        )}
+      </dl>
+      <p className="clean-guidance">
+        {old
+          ? "这是保留的历史旧版程序文件夹，请确认软件当前版本运行正常后再清理。"
+          : tentative
+            ? "请先核对文件内容和用途，确认不再需要后再清理。"
+            : "这是独立安装文件，不是软件本体；删除不会让软件打不开，默认移入回收站随时可还原。"}
+      </p>
+    </>
+  );
 }
 
 function Confirm({
@@ -649,14 +713,7 @@ export function CleanerPage({ active = true }: { active?: boolean }) {
                   <strong>{format(dialog.bytes)}</strong>
                   <small>修改于 {date(dialog.modified)}</small>
                 </div>
-                <dl className="clean-versions">
-                  <dt>安装包版本</dt>
-                  <dd>{dialog.package_version || "未识别"}</dd>
-                  <dt>本机当前版本</dt>
-                  <dd>{dialog.installed_version || "未识别"}</dd>
-                  <dt>版本核对结论</dt>
-                  <dd>{relations[dialog.relation] || relations.unknown}</dd>
-                </dl>
+                <FileDetails item={dialog} />
                 <section>
                   <div className="between">
                     <h3>完整路径</h3>
