@@ -921,7 +921,7 @@ export function App() {
             <div className="actions">
               {picked.length ? (
                 <>
-                  <AiButton requests={summaries}>AI 划重点（已选 {summaries.length}）</AiButton>
+                  <AiButton requests={summaries}>AI 更新速阅（{summaries.length}）</AiButton>
                   <button className="link" onClick={() => choose([])}>
                     取消选择
                   </button>
@@ -1356,6 +1356,7 @@ export function App() {
                           event={event}
                         />
                         <div className="actions">
+                          {eligible(r) && <AiButton requests={[release(r)]}>AI 更新速阅</AiButton>}
                           {missing ? (
                             <button
                               className="small"

@@ -140,6 +140,20 @@ pub async fn test(d: &Desktop, config: Config, typed: String) -> Result<u128> {
     Ok(start.elapsed().as_millis())
 }
 
+pub async fn list_models(d: &Desktop, base_url: String, typed: String) -> Result<Vec<String>> {
+    // Match credentials against the same normalized endpoint as chat, even
+    // when the draft does not have a model yet.
+    let chat = Chat::connect(d, endpoint(&base_url)?, typed, String::new())?;
+    let models = chat.url.join("../models")?;
+    let result = chat.models(models, "data", "id").await;
+    if result.is_err() && local(&chat.url) {
+        return chat
+            .models(chat.url.join("/api/tags")?, "models", "name")
+            .await;
+    }
+    result
+}
+
 pub(super) struct Chat {
     client: Client,
     url: Url,
@@ -148,7 +162,9 @@ pub(super) struct Chat {
 }
 impl Chat {
     pub fn new(d: &Desktop, config: Config, typed: String) -> Result<Self> {
-        let url = config.validate()?;
+        Self::connect(d, config.validate()?, typed, config.ai_model)
+    }
+    fn connect(d: &Desktop, url: Url, typed: String, model: String) -> Result<Self> {
         let key = key_for(d, &url, &typed)?;
         let proxy = if local(&url) {
             ProxyMode::Direct
@@ -167,14 +183,53 @@ impl Chat {
             client,
             url,
             key,
-            model: config.ai_model,
+            model,
         })
     }
+    async fn models(&self, url: Url, array: &str, field: &str) -> Result<Vec<String>> {
+        let raw = self
+            .request(self.client.get(url).timeout(Duration::from_secs(12)), true)
+            .await?;
+        let mut models: Vec<_> = raw[array]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|item| item[field].as_str())
+            .map(str::trim)
+            .filter(|id| {
+                !id.is_empty()
+                    && id.len() <= 256
+                    && !id.contains(['\\', '\r', '\n'])
+                    && (self.key.is_empty() || !id.contains(&self.key))
+            })
+            .map(str::to_owned)
+            .collect();
+        models.sort_unstable();
+        models.dedup();
+        ensure!(!models.is_empty(), "{UNSUPPORTED}");
+        Ok(models)
+    }
     pub async fn complete(&self, system: &str, content: &str) -> Result<String> {
-        let mut req = self.client.post(self.url.clone()).json(&json!({
+        let req = self.client.post(self.url.clone()).json(&json!({
             "model":self.model, "stream":false,
             "messages":[{"role":"system","content":system},{"role":"user","content":content}]
         }));
+        let raw = self.request(req, false).await?;
+        ensure!(
+            raw["choices"][0]["finish_reason"] != "length",
+            "AI 回复过长被截断，请换用支持更长输出的模型"
+        );
+        let text = raw["choices"][0]["message"]["content"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .context("无法读取 AI 回复，请核对接口是否兼容 OpenAI")?;
+        ensure!(
+            self.key.is_empty() || !text.contains(&self.key),
+            "服务返回异常，已丢弃回复"
+        );
+        Ok(text.to_owned())
+    }
+    async fn request(&self, mut req: reqwest::RequestBuilder, listing: bool) -> Result<Value> {
         if !self.key.is_empty() {
             req = req.bearer_auth(&self.key);
         }
@@ -188,6 +243,7 @@ impl Chat {
         match res.status().as_u16() {
             200..=299 => (),
             401 | 403 => bail!("认证失败，请检查 API 密钥或模型权限"),
+            404 | 405 | 501 if listing => bail!("{UNSUPPORTED}"),
             404 => bail!("未找到服务或模型，请检查地址和模型名"),
             429 => bail!("请求过于频繁或额度不足，请稍后重试"),
             code => bail!("AI 服务请求失败（HTTP {code}）"),
@@ -201,19 +257,17 @@ impl Chat {
             ensure!(bytes.len() + chunk.len() <= 1024 * 1024, "AI 返回内容过大");
             bytes.extend_from_slice(&chunk);
         }
-        let invalid = || anyhow!("无法读取 AI 回复，请核对接口是否兼容 OpenAI");
-        let raw: Value = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
-        let text = raw["choices"][0]["message"]["content"]
-            .as_str()
-            .filter(|s| !s.trim().is_empty())
-            .ok_or_else(invalid)?;
-        ensure!(
-            self.key.is_empty() || !text.contains(&self.key),
-            "服务返回异常，已丢弃回复"
-        );
-        Ok(text.to_owned())
+        serde_json::from_slice(&bytes).map_err(|_| {
+            if listing {
+                anyhow!(UNSUPPORTED)
+            } else {
+                anyhow!("无法读取 AI 回复，请核对接口是否兼容 OpenAI")
+            }
+        })
     }
 }
+
+const UNSUPPORTED: &str = "该接口暂不支持拉取模型列表，可直接手动输入模型名";
 
 #[cfg(test)]
 mod tests {

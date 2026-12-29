@@ -308,7 +308,7 @@ async fn summaries_only_use_public_release_body_and_cap_bullets() -> Result<()> 
         )
         .await?;
     assert!(matches!(&rows[0].answer,Some(Answer::Release{bullets,..}) if bullets.len()==3));
-    assert_ne!(input("old").key(), input("new").key());
+    assert_ne!(input("old").key("m"), input("new").key("m"));
     Ok(())
 }
 
@@ -320,5 +320,160 @@ fn parse_tolerates_prose_and_code_fences() -> Result<()> {
     let inline = "结果如下：{\"id\":0,\"advice\":\"常规小修\"}";
     assert_eq!(parse(inline)?.len(), 1);
     assert!(parse("not valid json at all").is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn models_use_bound_credentials_and_bypass_proxy() -> Result<()> {
+    let (_dir, d) = desktop();
+    let url = server(1, |req, headers, _| {
+        assert_eq!(req, "GET /compatible/v1/models HTTP/1.1");
+        assert!(
+            headers
+                .to_lowercase()
+                .contains("authorization: bearer fixture-secret")
+        );
+        (
+            200,
+            json!({"data":[{"id":"z"},{"id":" a "},{"id":"a"},{"id":""},{"id":false},{"id":"fixture-secret"}]}),
+        )
+    });
+    let mut settings = d.store.settings()?;
+    settings.proxy = ProxyMode::Custom("http://127.0.0.1:1".into());
+    d.store.set_settings(&settings)?;
+    let base = format!("{url}/compatible/v1/");
+    save(&d, config(base.clone()), "fixture-secret".into())?;
+    assert_eq!(list_models(&d, base, String::new()).await?, ["a", "z"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn ollama_fallback_and_unsupported_models_keep_keys_private() -> Result<()> {
+    let (_dir, d) = desktop();
+    for code in [200, 404] {
+        let url = server(2, move |req, _, _| match req {
+            "GET /v1/models HTTP/1.1" => (code, json!({"data":[]})),
+            "GET /api/tags HTTP/1.1" => (
+                200,
+                json!({"models":[{"name":"zephyr"},{"name":"llama:7b"},{"name":"zephyr"}]}),
+            ),
+            _ => panic!("unexpected route"),
+        });
+        assert_eq!(
+            list_models(&d, url, String::new()).await?,
+            ["llama:7b", "zephyr"]
+        );
+    }
+    let url = server(2, |_, _, _| (404, json!({"error":"fixture-secret"})));
+    let error = list_models(&d, url, "fixture-secret".into())
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("手动输入") && !error.contains("fixture-secret"));
+    Ok(())
+}
+
+fn translation(notes: &str) -> Input {
+    Input::ReleaseTranslation {
+        repo: "owner/tool".into(),
+        tag: "v2".into(),
+        pre: false,
+        notes: notes.into(),
+    }
+}
+
+#[tokio::test]
+async fn full_translation_preserves_code_and_caches_by_body_and_model() -> Result<()> {
+    let (_dir, d) = desktop();
+    let notes = format!("{}\n- Run tool.exe v2", "a".repeat(16500));
+    let input = [translation(&notes)];
+    let gh = server(2, move |_, headers, _| {
+        assert!(!headers.to_lowercase().contains("authorization"));
+        (
+            200,
+            json!({"tag_name":"v2","draft":false,"prerelease":false,"body":notes,"assets":[]}),
+        )
+    });
+    let calls = Arc::new(AtomicUsize::new(0));
+    let observed = calls.clone();
+    let llm = server(2, move |_, _, body| {
+        let messages = &body["messages"];
+        assert!(
+            messages[0]["content"]
+                .as_str()
+                .unwrap()
+                .contains("简体中文")
+        );
+        assert!(
+            messages[1]["content"]
+                .as_str()
+                .unwrap()
+                .contains("Run tool.exe v2")
+        );
+        let n = observed.fetch_add(1, Ordering::Relaxed);
+        response(
+            json!([{"id":0,"translation":format!("{}\n{}\n运行 {n}\n```sh\ntool.exe v2\n```","说明".repeat(520),"中文")}]),
+        )
+    });
+    let cfg = config(llm);
+    save(&d, cfg.clone(), String::new())?;
+    let s = Session {
+        chat: client::Chat::new(&d, cfg.clone(), String::new())?,
+        db: &d.store,
+        github: Some(github(gh)),
+    };
+    let cancel = AtomicBool::new(false);
+    for force in [false, false, true] {
+        let rows = s.process(&input, force, &cancel, |_| {}).await?;
+        let Some(Answer::ReleaseTranslation { translation }) = &rows[0].answer else {
+            panic!("{:?}", rows[0].error)
+        };
+        assert!(
+            translation.contains("tool.exe v2")
+                && translation.contains(if force { "运行 1" } else { "运行 0" })
+        );
+    }
+    assert_eq!(calls.load(Ordering::Relaxed), 2);
+    assert_eq!(d.store.ai_count()?, 1);
+    assert_eq!(cached(&d.store, &input)?.len(), 1);
+    assert!(cached(&d.store, &[translation("changed")])?.is_empty());
+    save(
+        &d,
+        Config {
+            ai_model: "other".into(),
+            ..cfg
+        },
+        String::new(),
+    )?;
+    assert!(cached(&d.store, &input)?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn cancel_during_translation_does_not_cache() -> Result<()> {
+    let (_dir, d) = desktop();
+    let gh = server(1, |_, _, _| {
+        (
+            200,
+            json!({"tag_name":"v2","draft":false,"prerelease":false,"body":"notes","assets":[]}),
+        )
+    });
+    let token = Arc::new(AtomicBool::new(false));
+    let cancel = token.clone();
+    let llm = server(1, move |_, _, _| {
+        cancel.store(true, Ordering::Release);
+        std::thread::sleep(Duration::from_millis(300));
+        response(json!([{"translation":"迟到的译文"}]))
+    });
+    let s = Session {
+        chat: client::Chat::new(&d, config(llm), String::new())?,
+        db: &d.store,
+        github: Some(github(gh)),
+    };
+    let rows = s
+        .process(&[translation("notes")], false, &token, |_| {})
+        .await?;
+    assert!(token.load(Ordering::Acquire) && rows.is_empty());
+    assert_eq!(d.store.ai_count()?, 0);
     Ok(())
 }

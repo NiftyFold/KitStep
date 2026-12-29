@@ -56,7 +56,7 @@ function fixture(enabled, version) {
         id: "app" + i,
         install_path: "D:\\Apps",
         include_prerelease: false,
-        verified: true,
+        verified: i === 0,
       },
       report: {
         app,
@@ -69,7 +69,7 @@ function fixture(enabled, version) {
       },
       sources: [],
       check_state: "Checked",
-      notes: "Improved update stability.",
+      notes: i ? null : "Improved update stability.",
     };
   });
   const candidates = ["LocalSend", "微信"].map((name) => ({
@@ -165,10 +165,21 @@ function fixture(enabled, version) {
           ready: args.config.ai_enabled,
         });
         return { ...status };
+      case "ai_list_models":
+        return ["alpha-model", "beta-model"];
       case "ai_test":
         return 32;
       case "ai_run":
-        return args.requests.map((r, index) => ({ index, answer: answer(r) }));
+        return args.requests.map((r, index) => ({
+          index,
+          answer:
+            r.kind === "release_translation"
+              ? {
+                  kind: "release_translation",
+                  translation: "改进了更新稳定性。",
+                }
+              : answer(r),
+        }));
       case "ai_cached":
       case "cleaner_ignored":
       case "list_skills":
@@ -230,6 +241,7 @@ test("off hides every list action and only the drawer links to settings", async 
   );
   await click(".item");
   assert.ok(q(".drawer .ai-hint"));
+  assert.doesNotMatch(q(".drawer").textContent, /AI 翻译成中文|AI 更新速阅/);
   await click(".ai-hint");
   assert.ok(q("#ai-settings"));
   await scan();
@@ -251,7 +263,7 @@ test("presets fill editable values, local test and save use an empty credential"
   ]) {
     await button(label);
     assert.ok(q(".ai-endpoint input").value.includes(host));
-    assert.equal(q(".ai-endpoint label:last-child input").value, model);
+    assert.equal(q("#model-id").value, model);
   }
   assert.match(q("#ai-settings").textContent, /绕过系统代理/);
   await button("测试连接");
@@ -265,24 +277,26 @@ test("presets fill editable values, local test and save use an empty credential"
 test("single and selected identification preserve safety tiers and selections", async (t) => {
   const db = await render(t);
   await scan();
+  assert.equal(q(".review .clean-row .ai-button").textContent, "AI 识别");
   await click(".review .clean-row .ai-button");
+  assert.match(q(".review .ai-result").textContent, /AI 识别结果/);
   assert.equal(q(".drawer"), null);
   assert.equal(q(".review .clean-row input").checked, false);
   assert.equal(q(".safe .clean-row input").checked, true);
   await click(".review .clean-row input");
-  await button("AI 辨认已选（2）");
+  await button("AI 识别已选（2）");
   assert.equal(jobs(db)[1].requests.length, 2);
   assert.match(q(".review .ai-result").textContent, /删除影响/);
   await click(".safe .clean-row");
   assert.match(q(".clean-detail").textContent, /这是什么/);
-  await button("重新分析");
+  await button("重新识别");
   assert.equal(jobs(db).at(-1).force, true);
   assert.equal(q(".review .clean-row input").checked, true);
 });
 test("single and selected summaries preserve original release notes and support regeneration", async (t) => {
   const db = await render(t);
   await click(".legend input");
-  await button("AI 划重点（已选 2）");
+  await button("AI 更新速阅（2）");
   assert.equal(jobs(db)[0].requests.length, 2);
   assert.equal(document.querySelectorAll(".item .ai-result").length, 2);
   await click(".item");
@@ -309,7 +323,7 @@ test("lookup uses only executable basename and requires explicit confirmation", 
     db.calls.some(([c]) => c === "add_manual_app"),
     false,
   );
-  await button("确认来源");
+  await click(".ai-verified button");
   assert.equal(
     db.calls.find(([c]) => c === "add_manual_app")[1].binding.repository,
     "localsend/localsend",
@@ -372,4 +386,186 @@ test("cached results open without calling the model and clearing removes them", 
   await button("清空 AI 本地缓存（1 条）");
   await click("nav button:nth-child(3)");
   assert.equal(q(".clean-row .ai-result"), null);
+});
+
+const enter = (selector, value) =>
+  act(async () => {
+    const input = q(selector);
+    const setter = Object.getOwnPropertyDescriptor(
+      window.HTMLInputElement.prototype,
+      "value",
+    ).set;
+    setter.call(input, value);
+    input.dispatchEvent(new window.Event("input", { bubbles: true }));
+  });
+test("saved provider stays visible during edits and refresh uses the draft endpoint", async (t) => {
+  const db = await render(t);
+  await click("nav button:last-child");
+  const saved = () => q(".ai-saved").textContent;
+  assert.match(saved(), /当前生效：本机 Ollama · qwen2.5:7b/);
+  await button("DeepSeek");
+  assert.match(saved(), /当前生效：本机 Ollama.*有未保存更改/);
+  await enter("#ai-settings [type=password]", "fixture-key");
+  await click('[aria-label="刷新模型列表"]');
+  assert.deepEqual(db.calls.find(([c]) => c === "ai_list_models")[1], {
+    baseUrl: "https://api.deepseek.com/v1",
+    key: "fixture-key",
+  });
+  assert.equal(document.querySelectorAll('[role="option"]').length, 3);
+  await enter("#model-id", "BETA");
+  assert.equal(document.querySelectorAll('[role="option"]').length, 1);
+  await click('[role="option"]');
+  assert.equal(q("#model-id").value, "beta-model");
+  assert.equal(q('[role="listbox"]'), null);
+  await button("保存配置");
+  assert.equal(saved(), "当前生效：DeepSeek · beta-model");
+  assert.equal(q("#ai-settings [type=password]").value, "");
+  await click('[aria-label="刷新模型列表"]');
+  assert.equal(
+    db.calls.filter(([c]) => c === "ai_list_models").at(-1)[1].key,
+    "",
+  );
+  db.status.has_key = true;
+  await click("#ai-settings [role=switch]");
+  assert.equal(saved(), "已保存：DeepSeek · beta-model（未启用）");
+});
+test("unsupported model discovery leaves custom model input and saving available", async (t) => {
+  const db = await render(t);
+  db.override = (cmd) =>
+    cmd === "ai_list_models"
+      ? Promise.reject("该接口暂不支持拉取模型列表，可直接手动输入模型名")
+      : undefined;
+  await click("nav button:last-child");
+  await button("自定义");
+  await enter(".ai-endpoint input", "https://ai.example.test/v1");
+  await click('[aria-label="刷新模型列表"]');
+  assert.match(q(".ai-model").textContent, /手动输入/);
+  await enter("#model-id", "manual-choice");
+  await enter("#ai-settings [type=password]", "fixture-key");
+  await button("保存配置");
+  assert.equal(
+    q(".ai-saved").textContent,
+    "当前生效：自定义（ai.example.test） · manual-choice",
+  );
+});
+test("newly discovered software supports inline and batch summaries, independent folding and reuse", async (t) => {
+  const db = await render(t);
+  const rows = [...document.querySelectorAll(".item")];
+  const fresh = rows.find((r) => r.querySelector(".fresh"));
+  assert.match(fresh.textContent, /待确认来源/);
+  await act(async () => fresh.querySelector(".ai-button").click());
+  assert.equal(jobs(db)[0].requests[0].notes, "");
+  assert.equal(q(".drawer"), null);
+  await click('.item [aria-label="收起 AI 更新速阅"]');
+  assert.equal(
+    fresh.querySelector(".ai-fold").getAttribute("aria-hidden"),
+    "true",
+  );
+  await act(async () => fresh.querySelector(".ai-button").click());
+  assert.equal(jobs(db).length, 1);
+  assert.equal(
+    fresh.querySelector(".ai-fold").getAttribute("aria-hidden"),
+    "false",
+  );
+  await click(".legend input");
+  await button("AI 更新速阅（2）");
+  await click('.item [aria-label="收起 AI 更新速阅"]');
+  assert.equal(
+    document.querySelectorAll('.item .ai-fold[aria-hidden="false"]').length,
+    1,
+  );
+  await click('.item [aria-label="展开 AI 更新速阅"]');
+  assert.equal(
+    document.querySelectorAll('.item .ai-fold[aria-hidden="false"]').length,
+    2,
+  );
+  assert.equal(q(".drawer"), null);
+});
+test("drawer folds the summary and switches between the full original and forced translation", async (t) => {
+  const db = await render(t);
+  await click(".item .ai-button");
+  await click(".item");
+  await click('.drawer [aria-label="收起 AI 更新速阅"]');
+  assert.ok(q('.drawer [aria-label="展开 AI 更新速阅"]'));
+  await click('.drawer [aria-label="展开 AI 更新速阅"]');
+  assert.equal(q(".ai-languages"), null);
+  await click(".ai-original summary");
+  await act(async () => {
+    q(".ai-original").dispatchEvent(new window.Event("toggle"));
+  });
+  await button("AI 翻译成中文");
+  assert.equal(jobs(db).at(-1).requests[0].kind, "release_translation");
+  assert.equal(jobs(db).at(-1).force, false);
+  assert.match(q(".ai-original .markdown").textContent, /改进了更新稳定性/);
+  await button("英文原文");
+  assert.match(
+    q(".ai-original .markdown").textContent,
+    /Improved update stability/,
+  );
+  await button("中文译文");
+  assert.equal(jobs(db).length, 2);
+  await button("重新翻译");
+  assert.equal(jobs(db).at(-1).force, true);
+});
+
+test("batch progress preserves folded results on completion and exposes cancellation", async (t) => {
+  const db = await render(t);
+  let job, finish;
+  db.override = (cmd, args) => {
+    if (cmd === "ai_run") {
+      job = args.job;
+      return new Promise((resolve) => {
+        finish = resolve;
+      });
+    }
+  };
+  await click(".legend input");
+  await button("AI 更新速阅（2）");
+  const row = {
+    index: 0,
+    answer: {
+      kind: "release",
+      advice: "建议升级",
+      bullets: ["修复"],
+      compat: "无",
+    },
+  };
+  await act(async () =>
+    emit("kitstep://ai-progress", [
+      job,
+      { stage: "正在提炼", done: 1, total: 2, results: [row] },
+    ]),
+  );
+  assert.equal(
+    q(".ai-progress [role=progressbar]").getAttribute("aria-valuenow"),
+    "1",
+  );
+  assert.match(q(".ai-progress button").textContent, /取消/);
+  await click(".ai-summary button");
+  await act(async () => finish([structuredClone(row), { ...row, index: 1 }]));
+  assert.equal(
+    document.querySelectorAll(".ai-fold[aria-hidden=true]").length,
+    1,
+  );
+  assert.equal(q(".ai-progress"), null);
+});
+test("stale model lists cannot replace a different provider's suggestions", async (t) => {
+  const db = await render(t);
+  let reply;
+  db.override = (cmd) =>
+    cmd === "ai_list_models"
+      ? new Promise((resolve) => {
+          reply = resolve;
+        })
+      : undefined;
+  await click("nav button:last-child");
+  await click('[aria-label="刷新模型列表"]');
+  assert.equal(
+    q('[aria-label="刷新模型列表"]').getAttribute("aria-busy"),
+    "true",
+  );
+  await button("OpenAI");
+  await act(async () => reply(["stale"]));
+  await click("#model-id");
+  assert.equal(q("#model-options").textContent, "gpt-4o-mini");
 });

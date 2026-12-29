@@ -127,6 +127,7 @@ fn ai_inputs(app: &AppHandle, requests: Vec<AiRequest>) -> Result<Vec<ai::Input>
 
 command!(ai_status(d)->ai::Status{ai::status(&d)});
 command!(ai_save(d,config:ai::Config,key:String)->ai::Status{ai::save(&d,config,key)});
+command!(ai_list_models(d,base_url:String,key:String)->Vec<String>{ai::list_models(&d,base_url,key).await});
 command!(ai_test(d,config:ai::Config,key:String)->u128{ai::test(&d,config,key).await});
 command!(ai_clear_key(d)->ai::Status{d.secrets.delete_ai_key()?;ai::status(&d)});
 command!(ai_clear_cache(d)->ai::Status{d.store.clear_ai_cache()?;ai::status(&d)});
@@ -434,6 +435,7 @@ fn main() {
             ai_status,
             ai_save,
             ai_test,
+            ai_list_models,
             ai_clear_key,
             ai_clear_cache,
             ai_cached,

@@ -9,7 +9,9 @@ import {
 } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { LoaderCircle, Sparkles } from "lucide-react";
+import { ChevronDown, LoaderCircle, Sparkles } from "lucide-react";
+import Markdown from "react-markdown";
+import gfm from "remark-gfm";
 import type { Report, Row } from "./api";
 
 export const presets = {
@@ -62,15 +64,22 @@ export const release = (r: Row) => ({
   kind: "release" as const,
   repo: r.binding.repository,
   tag: r.report.latest || r.binding.watch?.latest_version || "",
-  notes: r.notes ?? "",
+  notes: r.notes ?? r.binding.watch?.release_notes ?? "",
   pre: r.binding.include_prerelease,
 });
 export const eligible = (r: Row) =>
   r.binding.source_kind !== "npm" &&
   !!r.binding.repository &&
   !!release(r).tag &&
-  (!!r.notes?.trim() || r.report.status === "UpdateAvailable");
-type Request = ReturnType<typeof cleaner | typeof repository | typeof release>;
+  (!!release(r).notes.trim() ||
+    r.report.status === "UpdateAvailable" ||
+    (r.report.status === "NeedsConfirmation" &&
+      !r.binding.verified &&
+      !!r.report.latest));
+type Release = ReturnType<typeof release>;
+type Translation = Omit<Release, "kind"> & { kind: "release_translation" };
+type Request =
+  Translation | ReturnType<typeof cleaner | typeof repository | typeof release>;
 type Verified = { repo: string; description: string; tag: string };
 type Answer =
   | {
@@ -79,6 +88,7 @@ type Answer =
       delete_impact: string;
       confidence_note: string;
     }
+  | { kind: "release_translation"; translation: string }
   | { kind: "release"; advice: string; bullets: string[]; compat: string }
   | { kind: "repo"; verified: Verified[] };
 type Outcome = { index: number; answer?: Answer; error?: string };
@@ -134,15 +144,32 @@ export function useAiController(open: () => void) {
   );
   async function run(requests: Request[], force = false) {
     if (!status.ready || !requests.length || active.current) return;
+    if (
+      !force &&
+      requests.every(
+        (r) =>
+          "kind" in r &&
+          r.kind === "release" &&
+          answers[JSON.stringify(r)]?.answer,
+      )
+    ) {
+      merge(
+        requests,
+        requests.map((r, index) => ({ ...answers[JSON.stringify(r)], index })),
+      );
+      return;
+    }
     const job = crypto.randomUUID();
     active.current = job;
     report({ stage: "正在准备", done: 0, total: requests.length, results: [] });
+    const received = new Set<number>();
     let stop: (() => void) | undefined;
     try {
       stop = await listen<[string, Progress]>(
         "kitstep://ai-progress",
         ({ payload: [id, p] }) => {
           if (job === id && active.current === id) {
+            for (const row of p.results) received.add(row.index);
             report(p);
             merge(requests, p.results);
           }
@@ -150,7 +177,11 @@ export function useAiController(open: () => void) {
       );
       if (cancelled.current === job) return;
       const rows = await invoke<Outcome[]>("ai_run", { job, requests, force });
-      merge(requests, rows);
+      // Keep a card folded if its result arrived before the batch completed.
+      merge(
+        requests,
+        rows.filter((row) => !received.has(row.index)),
+      );
     } catch (e) {
       merge(
         requests,
@@ -196,7 +227,10 @@ export function useAiCache(
   const ai = controller ?? context;
   const preload = ai?.status.ready ? ai.preload : undefined;
   const signature = preload ? JSON.stringify(requests) : "";
-  useEffect(() => preload?.(JSON.parse(signature)), [preload, signature]);
+  useEffect(
+    () => preload?.(JSON.parse(signature)),
+    [preload, signature, ai?.status.config.ai_model],
+  );
 }
 export function AiProgress() {
   const ai = useAi();
@@ -206,6 +240,14 @@ export function AiProgress() {
     <div className="ai-progress panel" role="status">
       <LoaderCircle className="animate-spin" />
       {p.stage} · {p.done}/{p.total}
+      <div
+        role="progressbar"
+        aria-label="AI 任务进度"
+        aria-valuenow={p.done}
+        aria-valuemax={p.total}
+      >
+        <div style={{ width: (100 * p.done) / p.total + "%" }} />
+      </div>
       <button className="small" onClick={ai.cancel}>
         取消
       </button>
@@ -248,6 +290,7 @@ export function AiResult({
 }) {
   const ai = useAi();
   const row = ai?.result(request);
+  const [folded, fold] = useState<Outcome>();
   if (row?.error)
     return (
       <div className="ai-result danger" role="alert">
@@ -260,6 +303,9 @@ export function AiResult({
     return (
       <div className="ai-result">
         <div>
+          <strong>AI 识别结果</strong>
+        </div>
+        <div>
           <b>这是什么</b>
           {a.software_guess}
         </div>
@@ -270,21 +316,45 @@ export function AiResult({
         {a.confidence_note && <small>{a.confidence_note}</small>}
       </div>
     );
-  if (a.kind === "release")
+  if (a.kind === "release_translation") return null;
+  if (a.kind === "release") {
+    const expanded = folded !== row;
     return (
-      <div className="ai-result">
-        <strong>{a.advice}</strong>
-        <ul>
-          {a.bullets.slice(0, 3).map((b, i) => (
-            <li key={i}>{b}</li>
-          ))}
-        </ul>
-        <div>
-          <b>注意</b>
-          {a.compat}
+      <div
+        className="ai-result ai-summary"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="between">
+          <strong>AI 更新速阅</strong>
+          <button
+            className="icon ghost"
+            aria-expanded={expanded}
+            aria-label={expanded ? "收起 AI 更新速阅" : "展开 AI 更新速阅"}
+            onClick={(e) => {
+              e.stopPropagation();
+              fold(expanded ? row : undefined);
+            }}
+          >
+            <ChevronDown size={16} />
+          </button>
+        </div>
+        <div className="ai-fold" aria-hidden={!expanded}>
+          <div>
+            <strong>{a.advice}</strong>
+            <ul>
+              {a.bullets.slice(0, 3).map((b, i) => (
+                <li key={i}>{b}</li>
+              ))}
+            </ul>
+            <div>
+              <b>注意</b>
+              {a.compat}
+            </div>
+          </div>
         </div>
       </div>
     );
+  }
   return (
     <div className="ai-result">
       {a.verified.length
@@ -313,6 +383,91 @@ export function AiResult({
     </div>
   );
 }
+function OriginalNotes({
+  request,
+  children,
+  summarized,
+}: {
+  request: Release;
+  children: ReactNode;
+  summarized: boolean;
+}) {
+  const ai = useAi()!;
+  const translation: Translation = { ...request, kind: "release_translation" };
+  const result = ai.result(translation);
+  const [original, showOriginal] = useState(true);
+  const [open, toggle] = useState(!summarized);
+  useAiCache(open ? [translation] : []);
+  const answer = result?.answer;
+  const chinese =
+    answer?.kind === "release_translation" ? answer.translation : undefined;
+  return (
+    <details
+      className="ai-original"
+      open={open}
+      onToggle={(e) => toggle(e.currentTarget.open)}
+    >
+      <summary>查看原始发布说明</summary>
+      {open && (
+        <>
+          <div className="ai-languages">
+            {chinese && (
+              <>
+                <button
+                  className="small"
+                  aria-pressed={!original}
+                  onClick={() => showOriginal(false)}
+                >
+                  中文译文
+                </button>
+                <button
+                  className="small"
+                  aria-pressed={original}
+                  onClick={() => showOriginal(true)}
+                >
+                  英文原文
+                </button>
+              </>
+            )}
+            <button
+              className="small ai-button"
+              disabled={!!ai.progress}
+              onClick={() => {
+                showOriginal(false);
+                void ai.run([translation], !!chinese);
+              }}
+            >
+              <Sparkles size={14} />
+              {chinese ? "重新翻译" : "AI 翻译成中文"}
+            </button>
+          </div>
+          {result?.error && (
+            <div className="danger" role="alert">
+              {result.error}
+            </div>
+          )}
+        </>
+      )}
+      {chinese && !original ? (
+        <div className="panel markdown">
+          <Markdown
+            skipHtml
+            remarkPlugins={[gfm]}
+            components={{
+              img: ({ alt }) => <span>{alt}</span>,
+              a: ({ children }) => <span>{children}</span>,
+            }}
+          >
+            {chinese}
+          </Markdown>
+        </div>
+      ) : (
+        children
+      )}
+    </details>
+  );
+}
+
 export function AiDetail({
   request,
   children,
@@ -349,22 +504,24 @@ export function AiDetail({
       <AiButton requests={[request]} force={!!done}>
         {isFile
           ? done
-            ? "重新分析"
-            : "AI 帮我辨认"
+            ? "重新识别"
+            : "AI 识别"
           : done
             ? "重新生成"
             : "AI 划重点"}
       </AiButton>
       <AiResult request={request} />
-      {children &&
-        (done ? (
-          <details className="ai-original">
-            <summary>查看原始发布说明</summary>
-            {children}
-          </details>
-        ) : (
-          children
-        ))}
+      {!isFile && request.kind === "release" && request.notes.trim() ? (
+        <OriginalNotes
+          key={JSON.stringify(request)}
+          request={request}
+          summarized={!!done}
+        >
+          {children}
+        </OriginalNotes>
+      ) : (
+        children
+      )}
     </>
   );
 }

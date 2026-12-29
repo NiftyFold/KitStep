@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Sparkles } from "lucide-react";
+import { ChevronDown, RefreshCw, Sparkles } from "lucide-react";
 import { initial, presets, useAi, type AiStatus, type Config } from "./ai";
 
 function localAddress(address: string) {
@@ -13,6 +13,187 @@ function localAddress(address: string) {
   }
 }
 
+function savedLabel({ config, ready, has_key }: AiStatus) {
+  const {
+    ai_base_url: url,
+    ai_model: model,
+    ai_provider_preset: preset,
+  } = config;
+  if (
+    !model ||
+    (!ready && (config.ai_enabled || (!has_key && !localAddress(url))))
+  )
+    return "尚未完成 AI 配置";
+  const provider =
+    preset === "custom" ||
+    new URL(url).host !== new URL(presets[preset][1]).host
+      ? "自定义（" + new URL(url).host + "）"
+      : presets[preset][0];
+  return ready
+    ? "当前生效：" + provider + " · " + model
+    : "已保存：" + provider + " · " + model + "（未启用）";
+}
+
+function ModelPicker({
+  form,
+  apiKey,
+  change,
+}: {
+  form: Config;
+  apiKey: string;
+  change: (model: string) => void;
+}) {
+  const input = useRef<HTMLInputElement>(null);
+  const [models, setModels] = useState<string[]>([]);
+  const [open, setOpen] = useState(false);
+  const [query, filter] = useState("");
+  const [active, select] = useState(-1);
+  const [loading, setLoading] = useState(false);
+  const [notice, notify] = useState("");
+  const version = useRef(0);
+  useEffect(() => {
+    version.current++;
+    setModels([]);
+    notify("");
+    setLoading(false);
+    setOpen(false);
+  }, [form.ai_base_url, form.ai_provider_preset, apiKey]);
+  const fallback = presets[form.ai_provider_preset][2];
+  const options = [...new Set([...models, fallback])].filter(
+    (id) => id && id.toLowerCase().includes(query.toLowerCase()),
+  );
+  const expanded = open && options.length > 0;
+  function expand(text = "") {
+    filter(text);
+    select(-1);
+    setOpen(true);
+  }
+  function choose(id: string) {
+    change(id);
+    input.current?.focus();
+    setOpen(false);
+  }
+  async function refresh() {
+    const request = ++version.current;
+    setLoading(true);
+    notify("");
+    setOpen(false);
+    try {
+      const ids = await invoke<string[]>("ai_list_models", {
+        baseUrl: form.ai_base_url,
+        key: apiKey,
+      });
+      if (request !== version.current) return;
+      setModels(ids);
+      notify("已获取 " + ids.length + " 个模型");
+      input.current?.focus();
+      expand();
+    } catch (error) {
+      if (request === version.current) notify(String(error));
+    } finally {
+      if (request === version.current) setLoading(false);
+    }
+  }
+  return (
+    <div className="ai-model">
+      <label htmlFor="model-id">模型名称</label>
+      <div
+        className="ai-picker"
+        onBlur={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget)) setOpen(false);
+        }}
+      >
+        <input
+          id="model-id"
+          role="combobox"
+          aria-autocomplete="list"
+          aria-expanded={expanded}
+          aria-controls={expanded ? "model-options" : undefined}
+          aria-activedescendant={
+            expanded && active >= 0 ? "model-" + active : undefined
+          }
+          ref={input}
+          value={form.ai_model}
+          placeholder="模型 ID"
+          spellCheck={false}
+          onClick={() => expand()}
+          onChange={(e) => {
+            change(e.target.value);
+            expand(e.target.value);
+          }}
+          onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing) return;
+            if (e.key === "Escape" && open) {
+              e.preventDefault();
+              e.stopPropagation();
+              setOpen(false);
+            } else if (e.key === "Enter" && expanded && active >= 0) {
+              e.preventDefault();
+              choose(options[active]);
+            } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+              e.preventDefault();
+              if (!expanded) {
+                expand();
+                return;
+              }
+              const next =
+                e.key === "ArrowDown"
+                  ? (active + 1) % options.length
+                  : active <= 0
+                    ? options.length - 1
+                    : active - 1;
+              select(next);
+              document
+                .getElementById("model-" + next)
+                ?.scrollIntoView({ block: "nearest" });
+            }
+          }}
+        />
+        <button
+          className="icon ghost model-toggle"
+          aria-label="选择模型"
+          disabled={!models.length && !fallback}
+          onClick={() => {
+            input.current?.focus();
+            if (open) setOpen(false);
+            else expand();
+          }}
+        >
+          <ChevronDown size={15} />
+        </button>
+        <button
+          className="icon"
+          title="刷新模型列表"
+          aria-label="刷新模型列表"
+          aria-busy={loading}
+          disabled={loading}
+          onClick={refresh}
+        >
+          <RefreshCw size={16} className={loading ? "animate-spin" : ""} />
+        </button>
+        {expanded && (
+          <div id="model-options" role="listbox" aria-label="模型列表">
+            {options.map((id, i) => (
+              <div
+                role="option"
+                key={id}
+                id={"model-" + i}
+                aria-selected={id === form.ai_model}
+                data-active={i === active}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => choose(id)}
+              >
+                {id}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+      {notice && <small role="status">{notice}</small>}
+    </div>
+  );
+}
+
 export function AiSettings() {
   const ai = useAi();
   const status = ai?.status ?? initial;
@@ -21,7 +202,21 @@ export function AiSettings() {
   const [busy, wait] = useState("");
   const [message, show] = useState("");
   const [failed, fail] = useState(false);
-  useEffect(() => set(status.config), [status.config]);
+  const config = status.config;
+  const dirty =
+    !!key ||
+    (Object.keys(config) as (keyof Config)[]).some(
+      (k) => config[k] !== form[k],
+    );
+  useEffect(
+    () => set(config),
+    [
+      config.ai_base_url,
+      config.ai_model,
+      config.ai_provider_preset,
+      config.ai_enabled,
+    ],
+  );
   const local = localAddress(form.ai_base_url);
   const saved =
     status.has_key &&
@@ -49,6 +244,10 @@ export function AiSettings() {
           ai?.clear();
           show("已清空 AI 本地缓存");
         } else {
+          if (command === "ai_save") {
+            set(next.config);
+            if (next.config.ai_model !== status.config.ai_model) ai?.clear();
+          }
           secret("");
           show(
             command === "ai_clear_key"
@@ -88,7 +287,15 @@ export function AiSettings() {
           启用 AI 辅助
         </label>
       </div>
-      <p>手动辨认更新文件、提炼发布说明，或为本机软件查找开源仓库。</p>
+      <div className="ai-saved" aria-live="polite">
+        <span className={status.ready ? "ai-local" : undefined}>
+          {savedLabel(status)}
+        </span>
+        {dirty && <small>有未保存更改</small>}
+      </div>
+      <p>
+        用 AI 识别更新文件、速阅或翻译发布说明，也能为本机软件查找开源仓库。
+      </p>
       {form.ai_enabled && (
         <fieldset disabled={disabled} className="ai-fields">
           <div className="ai-presets" role="group" aria-label="服务商预设">
@@ -126,15 +333,11 @@ export function AiSettings() {
                 }}
               />
             </label>
-            <label>
-              模型名称
-              <input
-                value={form.ai_model}
-                placeholder="模型 ID"
-                spellCheck={false}
-                onChange={(e) => patch({ ai_model: e.target.value })}
-              />
-            </label>
+            <ModelPicker
+              form={form}
+              apiKey={key}
+              change={(ai_model) => patch({ ai_model })}
+            />
           </div>
           <label>
             API 密钥{local ? "（可留空）" : ""}

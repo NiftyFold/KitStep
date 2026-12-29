@@ -392,7 +392,7 @@ export function CleanerPage({ active = true }: { active?: boolean }) {
   }
   const actions = (item: Item, inline=false) => (
     <div className="clean-actions" onClick={(e) => e.stopPropagation()}>
-      {inline&&<AiButton requests={[cleaner(item)]}>辨认</AiButton>}
+      {inline&&<AiButton requests={[cleaner(item)]}>AI 识别</AiButton>}
       <button
         className="ghost"
         disabled={disabled}
@@ -568,7 +568,7 @@ export function CleanerPage({ active = true }: { active?: boolean }) {
                   </div>
                 );
               })}
-              <AiButton requests={selected.map(cleaner)}>AI 辨认已选（{selected.length}）</AiButton>
+              <AiButton requests={selected.map(cleaner)}>AI 识别已选（{selected.length}）</AiButton>
               <button
                 className="primary"
                 disabled={disabled || !selected.length}

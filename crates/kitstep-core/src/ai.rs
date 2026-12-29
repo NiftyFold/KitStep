@@ -16,7 +16,7 @@ mod tests;
 
 use crate::{desktop::Desktop, source::GitHubReleaseSource, storage::StateStore};
 use anyhow::{Context, Result, anyhow, bail, ensure};
-pub use client::{Config, Status, save, status, test};
+pub use client::{Config, Status, list_models, save, status, test};
 use futures::{StreamExt, stream};
 pub use jobs::{Answer, Input};
 use serde::{Deserialize, Serialize};
@@ -41,7 +41,7 @@ fn parse(content: &str) -> Result<Vec<Value>> {
     let trimmed = content.trim();
     let fenced = trimmed
         .split_once("```")
-        .and_then(|(_, rest)| rest.split_once("```").map(|(body, _)| body))
+        .and_then(|(_, rest)| rest.rsplit_once("```").map(|(body, _)| body))
         .unwrap_or(trimmed);
     let text = fenced
         .trim()
@@ -49,7 +49,8 @@ fn parse(content: &str) -> Result<Vec<Value>> {
         .trim_start_matches("json")
         .trim_start_matches("JSON")
         .trim();
-    let mut raw: Value = serde_json::from_str(text)
+    let mut raw: Value = serde_json::from_str(trimmed)
+        .or_else(|_| serde_json::from_str(text))
         .or_else(|_| {
             let start = text.find(['[', '{']).context("missing")?;
             let end = text
@@ -72,9 +73,12 @@ fn parse(content: &str) -> Result<Vec<Value>> {
     }
 }
 pub fn cached(db: &StateStore, inputs: &[Input]) -> Result<Vec<Outcome>> {
+    cached_for(db, inputs, &db.ai_config()?.ai_model)
+}
+fn cached_for(db: &StateStore, inputs: &[Input], model: &str) -> Result<Vec<Outcome>> {
     let mut hits = Vec::new();
     for (index, input) in inputs.iter().enumerate() {
-        if let Some(answer) = db.cached_ai(&input.key())? {
+        if let Some(answer) = db.cached_ai(&input.key(model))? {
             hits.push(Outcome {
                 index,
                 answer: Some(answer),
@@ -132,8 +136,12 @@ impl Session<'_> {
             };
             match result {
                 Ok(answer) => {
-                    self.db
-                        .cache_ai(&input.key(), input.kind(), &self.chat.model, &answer)?;
+                    self.db.cache_ai(
+                        &input.key(&self.chat.model),
+                        input.kind(),
+                        &self.chat.model,
+                        &answer,
+                    )?;
                     out.push(Outcome {
                         index,
                         answer: Some(answer),
@@ -165,7 +173,7 @@ impl Session<'_> {
         let mut results = if force {
             Vec::new()
         } else {
-            cached(self.db, inputs)?
+            cached_for(self.db, inputs, &self.chat.model)?
         };
         let pending: Vec<_> = (0..total)
             .filter(|i| !results.iter().any(|r| r.index == *i))
@@ -180,7 +188,8 @@ impl Session<'_> {
             })
         };
         let stage = match first {
-            Input::Cleaner { .. } => "正在辨认更新文件",
+            Input::Cleaner { .. } => "正在用 AI 识别更新文件",
+            Input::ReleaseTranslation { .. } => "正在翻译公开发布说明",
             Input::Release { .. } => "正在提炼公开发布说明",
             Input::Repo { .. } => "正在寻找开源仓库",
         };
@@ -243,7 +252,7 @@ pub async fn run(
     let config = d.store.ai_config()?;
     ensure!(config.ai_enabled, "请先启用 AI 辅助");
     let github = match inputs.first() {
-        Some(Input::Release { .. }) => Some(
+        Some(Input::Release { .. } | Input::ReleaseTranslation { .. }) => Some(
             GitHubReleaseSource::anonymous(&d.store.settings()?.proxy)
                 .map_err(anyhow::Error::msg)?,
         ),
