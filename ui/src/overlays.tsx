@@ -1,3 +1,4 @@
+import {AiDetail,eligible,release} from "./ai";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import Markdown from "react-markdown";
 import gfm from "remark-gfm";
@@ -698,13 +699,13 @@ export function Details({
           </div>
           {r.error && <p role="alert">{r.error}</p>}
           <h3>发布说明</h3>
-          <div className="markdown">
+          <AiDetail close={onClose} request={release(row)} available={eligible(row)}><div className="markdown">
             {notes ? (
               <ReleaseBody notes={notes} repo={repo} open={open} />
             ) : (
               <p>暂无发布说明，可前往发布页查看。</p>
             )}
-          </div>
+          </div></AiDetail>
           <div className="actions my-5 flex-wrap">
             {!isNpm && <button className="tint" disabled={disabled} onClick={onInstall}>
               下载并安装到本地
@@ -1133,7 +1134,7 @@ export function Details({
           <div className="between">
             <h3>更新说明</h3>
           </div>
-          <div className="panel markdown">
+          <AiDetail close={onClose} request={release(row)} available={eligible(row)}><div className="panel markdown">
             {notes ? (
               <ReleaseBody notes={notes} repo={repo} open={open} />
             ) : (
@@ -1141,7 +1142,7 @@ export function Details({
                 {r.latest ? "该版本没有发布说明" : "检查更新后可查看发布说明"}
               </p>
             )}
-          </div>
+          </div></AiDetail>
         </section>
         <section>
           <h3>

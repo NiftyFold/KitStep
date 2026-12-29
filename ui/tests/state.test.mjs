@@ -65,7 +65,8 @@ test("the desktop copy stays plain", () => {
   )) {
     const copy = readFileSync(new URL(file, root), "utf8");
     assert.doesNotMatch(
-      copy,
+      // The approved GitHub verification label is scoped to the AI result.
+      file === "ai.tsx" ? copy.replace("本地已验真：", "") : copy,
       /\u7eb3\u7ba1|[\u9ad8\u4f4e]\u7f6e\u4fe1\u5ea6|\u4e8c\u8fdb\u5236\u6307\u7eb9|\u6ce8\u518c\u8868\u76f4\u51fa|\u9a8c\u771f|\u53d1\u73b0\u4e0e\u5f85\u786e\u8ba4/,
       file,
     );

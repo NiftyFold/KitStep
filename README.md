@@ -10,7 +10,7 @@
 [![License: GPL-3.0-only][license-badge]](LICENSE)
 [![Platform: Windows 10/11 x64][platform-badge]][releases-latest]
 
-Keep GitHub apps, Agent CLIs, and AI Skills up to date on Windows with SHA-256 verification and one-click rollback. Reclaim space by cleaning up leftover installers from desktop apps.
+Keep GitHub apps, Agent CLIs, and AI Skills up to date on Windows with SHA-256 verification and one-click rollback. Reclaim space by cleaning up leftover installers from desktop apps, with optional AI assistance that stays off by default.
 
 </div>
 
@@ -55,7 +55,15 @@ Keep GitHub apps, Agent CLIs, and AI Skills up to date on Windows with SHA-256 v
 
 Cleanup excludes drafts, chat histories, personal data folders, KitStep's own download cache, and its 14-day rollback snapshots.
 
-### 5. Privacy, Quota & Control
+### 5. Optional AI Assist
+- **Off by Default, Zero Clutter**: No AI buttons appear in the main interface unless you enable them. Every core feature — updates, AI Skills, rollback, and Update Cleanup — works fully locally without AI.
+- **Flexible Endpoints & Privacy**: Works with any OpenAI-compatible API, with built-in presets for DeepSeek, OpenAI, SiliconFlow, Qwen, local Ollama, and custom endpoints. API keys are encrypted in Windows Credential Manager; local Ollama allows an empty key and automatically bypasses system proxies to connect directly. Requests redact user home directory paths before leaving your machine, never upload local file contents, cache results locally in SQLite, and can be canceled at any time.
+- **Three Manual Single/Multi-Select Actions**:
+  - **Update Cleanup → AI Identify**: Explains unfamiliar installer origins and deletion impact without changing safety tiers or auto-selecting items for removal.
+  - **My Apps → AI Highlights**: Condenses long English release notes into upgrade advice, key changes, and compatibility notes.
+  - **Unmatched Local Apps → AI Find Open-Source Repo**: Verifies every candidate live against the local GitHub API before showing **Confirm Source**, reducing hallucinations and filtering out closed-source software.
+
+### 6. Privacy, Quota & Control
 - **Local-First Architecture**: Runs entirely on your machine with zero telemetry. Databases, logs, and settings stay under `%LOCALAPPDATA%\KitStep`, and GitHub credentials are stored securely in Windows Credential Manager.
 - **Flexible Quota Tiers**: Works out of the box without signing in, and scales up effortlessly via 1-click GitHub OAuth Device Flow or a read-only Personal Access Token.
 - **Storage & Backup Control**: Customize your download cache folder, auto-clean temporary installers after updates, and inspect or clear 14-day rollback backups at any time.
@@ -105,7 +113,7 @@ Regular users do not need this — the built-in **1-Click GitHub Login** and tok
 - **Mandatory Integrity Checks**: Verifies SHA-256 against official GitHub digests or release checksum files before replacing binaries; any mismatch aborts the update.
 - **Program-Only Rollback**: Rolling back restores previous executables, packages, or skill snapshots without deleting or modifying your personal app data or settings.
 - **Local Skill Edit Guard**: Modified AI Skills are never overwritten during batch updates; every forced update first saves a 14-day rollback snapshot.
-- **Zero Telemetry & Local Secrets**: No analytics, no tracking, and no third-party servers. Tokens are stored exclusively in Windows Credential Manager.
+- **Zero Telemetry & Local Secrets**: No analytics and no background tracking. GitHub tokens and optional AI API keys are stored exclusively in Windows Credential Manager, and optional AI requests redact user home paths before leaving your machine without ever uploading local file contents.
 
 ## Development
 

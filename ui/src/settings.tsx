@@ -222,6 +222,7 @@ function CacheCard({
     </section>
   );
 }
+import {AiSettings} from "./AiSettings";
 export function SettingsPage({
   setInstallerMode,
   checkSelf,
@@ -512,6 +513,7 @@ export function SettingsPage({
           ))}
         </div>
       </section>
+      <AiSettings/>
       <section id="github-token" tabIndex={-1} className="panel">
         <div className="between">
           <h3>

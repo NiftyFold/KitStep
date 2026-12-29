@@ -1,7 +1,7 @@
 {
   "name": "kitstep-ui",
   "private": true,
-  "version": "1.1.2",
+  "version": "1.2.0",
   "license": "GPL-3.0-only",
   "repository": "https://github.com/NiftyFold/KitStep",
   "type": "module",

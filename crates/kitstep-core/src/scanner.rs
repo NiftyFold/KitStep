@@ -11,6 +11,7 @@ pub struct App {
     pub name: String,
     pub executable: PathBuf,
     pub mode: InstallMode,
+    pub publisher: Option<String>,
     pub updater_hints: Vec<String>,
     #[serde(skip)]
     pub(crate) links: Vec<(String, String)>,
@@ -317,13 +318,16 @@ pub fn discover(options: &ScanOptions) -> Vec<App> {
         }
         let trusted_cli =
             options.trusted_cli.contains(&path) && path.is_absolute() && !path.is_symlink();
-        let (links, display_version) = record.map(|r| (r.links, r.version)).unwrap_or_default();
+        let (links, display_version, publisher) = record
+            .map(|r| (r.links, r.version, r.publisher))
+            .unwrap_or_default();
         let mut app = App {
             name,
             executable: path,
             mode,
             links,
             display_version,
+            publisher,
             trusted_cli,
             updater_hints: vec![],
         };

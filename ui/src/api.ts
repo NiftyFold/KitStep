@@ -22,6 +22,7 @@ export type Report = {
     name: string;
     executable: string;
     mode: Mode;
+    publisher?: string|null;
     updater_hints: string[];
   };
   local: { normalized: string; source: string } | null;

@@ -1,3 +1,4 @@
+import {AiContext,AiButton,AiResult,AiProgress,useAiController,useAiCache,repository,eligible,release} from "./ai";
 import {
   useEffect,
   useEffectEvent,
@@ -639,10 +640,21 @@ export function App() {
       .toLowerCase()
       .includes(unmatchedQuery.trim().toLowerCase()),
   );
+  const ai=useAiController(()=>{
+    select("");
+    go(3);
+    requestAnimationFrame(()=>document.getElementById("ai-settings")?.scrollIntoView({block:"start"}));
+  });
+  const [lookup,setLookup]=useState<string[]>([]);
+  const lookupPicked=unmatched.filter(c=>lookup.includes(c.report.app.executable)).map(c=>repository(c.report));
+  const summaries=picked.filter(eligible).map(release);
+  useAiCache(apps.filter(eligible).map(release),ai);
+  useAiCache(candidates.map(c=>repository(c.report)),ai);
   const scan = () =>
     run("扫描本机", async () => {
       const res = await api.scan();
       rate(res.quota);
+      setLookup([]);
       inbox(res.items);
       searchUnmatched("");
       const fresh = await api.boot();
@@ -818,7 +830,8 @@ export function App() {
     return id ? "已保存 " + b.name + " 的设置" : "已添加 " + b.name;
   };
   return (
-    <div className="shell">
+    <AiContext.Provider value={ai}><div className="shell">
+      <AiProgress/>
       <aside>
         <div className="brand">
           <img width={39} height={39} src="/kitstep.svg" alt="" />
@@ -908,6 +921,7 @@ export function App() {
             <div className="actions">
               {picked.length ? (
                 <>
+                  <AiButton requests={summaries}>AI 划重点（已选 {summaries.length}）</AiButton>
                   <button className="link" onClick={() => choose([])}>
                     取消选择
                   </button>
@@ -1452,6 +1466,7 @@ export function App() {
                           </button>
                         </div>
                       </div>
+                      {ai.status.ready && eligible(r) && <AiResult request={release(r)}/>}
                       {detail && (
                         <div
                           className={
@@ -1485,13 +1500,17 @@ export function App() {
                     placeholder="搜索本机软件"
                   />
                 </label>
+                <AiButton requests={lookupPicked}>批量帮找已选（{lookupPicked.length}）</AiButton>
                 {!unmatched.length && <p>没有符合条件的软件</p>}
                 {unmatched.map(({ report: r }) => (
-                  <div className="candidate" key={r.app.executable}>
+                  <div key={r.app.executable} className="ai-candidate">
+                  <div className="candidate">
+                    {ai.status.ready&&<input type="checkbox" className="pick" aria-label={"帮找 "+r.app.name} checked={lookup.includes(r.app.executable)} onChange={e=>setLookup(e.target.checked?[...lookup,r.app.executable]:lookup.filter(path=>path!==r.app.executable))}/>}
                     <div className="min-w-0 flex-1">
                       <strong>{r.app.name}</strong>
                       <p title={r.app.executable}>{r.app.executable}</p>
                     </div>
+                    <AiButton requests={[repository(r)]}>AI 找仓库</AiButton>
                     <button
                       className="small"
                       disabled={disabled}
@@ -1515,6 +1534,10 @@ export function App() {
                     >
                       不再显示
                     </button>
+                  </div>
+                  <AiResult request={repository(r)} disabled={disabled} confirm={repo=>run("确认来源",()=>bind({
+                    name:r.app.name,repository:repo,path:r.app.executable,mode:r.app.mode,asset_pattern:null,include_prerelease:false,skipped_tag:null
+                  }))}/>
                   </div>
                 ))}
               </details>
@@ -1798,6 +1821,6 @@ export function App() {
           />
         ))}
       </div>
-    </div>
+    </div></AiContext.Provider>
   );
 }

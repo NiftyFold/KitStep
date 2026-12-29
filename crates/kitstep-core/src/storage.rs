@@ -1,3 +1,4 @@
+mod ai;
 mod cleaner;
 mod github;
 mod rollback;
@@ -286,6 +287,7 @@ impl ManagedApp {
             mode: self.mode,
             links: vec![],
             display_version: None,
+            publisher: None,
             updater_hints: vec![],
             trusted_cli: self.mode == InstallMode::SingleBinaryCli
                 && crate::scanner::ScanOptions::default()

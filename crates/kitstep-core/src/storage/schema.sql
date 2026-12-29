@@ -93,3 +93,11 @@ CREATE TABLE IF NOT EXISTS cleaner_ignored_paths (
     app TEXT NOT NULL,
     added_at INTEGER NOT NULL DEFAULT (unixepoch())
 );
+
+CREATE TABLE IF NOT EXISTS ai_cache (
+    cache_key TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    model TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+);

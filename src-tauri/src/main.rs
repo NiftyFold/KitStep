@@ -7,7 +7,7 @@ mod window_theme;
 
 use anyhow::{Result, ensure};
 use kitstep_core::{
-    InstallMode,
+    InstallMode, ai,
     cleaner::{Cleaner, Ignored, Item, Mode, Receipt},
     desktop::{Binding, Bootstrap, Desktop, Details, Progress, Response, Row, ScanResult, Target},
     scanner,
@@ -99,6 +99,76 @@ macro_rules! command {
             background(async move $body).await
         }
     };
+}
+
+#[derive(Default)]
+struct AiJobs(
+    std::sync::Mutex<std::collections::HashMap<String, Arc<std::sync::atomic::AtomicBool>>>,
+);
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum AiRequest {
+    Cleaner { cleaner_id: String },
+    Other(ai::Input),
+}
+
+fn ai_inputs(app: &AppHandle, requests: Vec<AiRequest>) -> Result<Vec<ai::Input>> {
+    requests
+        .into_iter()
+        .map(|r| match r {
+            AiRequest::Cleaner { cleaner_id } => {
+                app.state::<Cleanup>().engine()?.ai_input(&cleaner_id)
+            }
+            AiRequest::Other(input) => Ok(input),
+        })
+        .collect()
+}
+
+command!(ai_status(d)->ai::Status{ai::status(&d)});
+command!(ai_save(d,config:ai::Config,key:String)->ai::Status{ai::save(&d,config,key)});
+command!(ai_test(d,config:ai::Config,key:String)->u128{ai::test(&d,config,key).await});
+command!(ai_clear_key(d)->ai::Status{d.secrets.delete_ai_key()?;ai::status(&d)});
+command!(ai_clear_cache(d)->ai::Status{d.store.clear_ai_cache()?;ai::status(&d)});
+command!(ai_cached(d,app:AppHandle,requests:Vec<AiRequest>)->Vec<ai::Outcome>{ai::cached(&d.store,&ai_inputs(&app,requests)?)});
+#[tauri::command]
+async fn ai_cancel(jobs: State<'_, AiJobs>, job: String) -> Ipc<()> {
+    if let Some(token) = jobs.0.lock().unwrap().get(&job) {
+        token.store(true, std::sync::atomic::Ordering::Release);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn ai_run(
+    state: State<'_, Desktop>,
+    app: AppHandle,
+    requests: Vec<AiRequest>,
+    job: String,
+    force: bool,
+) -> Ipc<Vec<ai::Outcome>> {
+    let d = state.inner().clone();
+    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let jobs = app.state::<AiJobs>();
+    {
+        let mut active = jobs.0.lock().unwrap();
+        if active.contains_key(&job) {
+            return Err("任务正在运行".into());
+        }
+        active.insert(job.clone(), cancel.clone());
+    }
+    let window = app.clone();
+    let id = job.clone();
+    let result = background(async move {
+        let inputs = ai_inputs(&window, requests)?;
+        ai::run(&d, &inputs, force, &cancel, |progress| {
+            let _ = window.emit("kitstep://ai-progress", (&id, progress));
+        })
+        .await
+    })
+    .await;
+    jobs.0.lock().unwrap().remove(&job);
+    result
 }
 
 command!(get_bootstrap_state(d)->Bootstrap{d.bootstrap().await});
@@ -309,6 +379,7 @@ fn main() {
     tauri::Builder::default()
         .manage(UpdateLock::default())
         .manage(Cleanup::default())
+        .manage(AiJobs::default())
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event
                 && window.state::<UpdateLock>().try_lock().is_err()
@@ -360,6 +431,14 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            ai_status,
+            ai_save,
+            ai_test,
+            ai_clear_key,
+            ai_clear_cache,
+            ai_cached,
+            ai_run,
+            ai_cancel,
             set_window_theme,
             scan_cleaner,
             cancel_cleaner_scan,

@@ -288,6 +288,17 @@ impl Cleaner {
         self.items = items.iter().map(|i| (i.id.clone(), i.clone())).collect();
         Ok(items)
     }
+    pub fn ai_input(&self, id: &str) -> Result<crate::ai::Input> {
+        let i = self.item(id)?;
+        Ok(crate::ai::Input::Cleaner {
+            path: i.path.to_string_lossy().into_owned(),
+            bytes: i.bytes,
+            modified: i.modified,
+            product: i.product_name.clone().unwrap_or_else(|| i.app.clone()),
+            publisher: i.company_name.clone().unwrap_or_default(),
+            version: i.package_version.clone().unwrap_or_default(),
+        })
+    }
     fn item(&self, id: &str) -> Result<&Item> {
         self.items.get(id).context("扫描结果已过期，请重新扫描")
     }

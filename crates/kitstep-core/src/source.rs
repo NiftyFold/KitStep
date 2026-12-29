@@ -112,7 +112,7 @@ pub struct GitHubReleaseSource {
     local_limit: Mutex<Quota>,
     shared_limit: Mutex<Quota>,
     #[cfg(test)]
-    mock: Option<(String, Arc<std::sync::atomic::AtomicI64>)>,
+    pub(crate) mock: Option<(String, Arc<std::sync::atomic::AtomicI64>)>,
 }
 
 pub(crate) fn release_path(repo: &str, pre: bool) -> String {
@@ -164,16 +164,28 @@ impl GitHubReleaseSource {
         cache: Option<StateStore>,
         proxy: &ProxyMode,
     ) -> Result<Self, String> {
+        Self::build(
+            token.or_else(|| std::env::var("GITHUB_TOKEN").ok()),
+            cache,
+            proxy,
+        )
+    }
+    // Never send a token to check whether release text is publicly accessible.
+    pub(crate) fn anonymous(proxy: &ProxyMode) -> Result<Self, String> {
+        Self::build(None, None, proxy)
+    }
+    fn build(
+        token: Option<String>,
+        cache: Option<StateStore>,
+        proxy: &ProxyMode,
+    ) -> Result<Self, String> {
         let mut headers = header::HeaderMap::new();
         headers.insert(
             header::ACCEPT,
             header::HeaderValue::from_static("application/vnd.github+json"),
         );
         let mut scope = "public".to_owned();
-        if let Some(t) = token
-            .or_else(|| std::env::var("GITHUB_TOKEN").ok())
-            .filter(|t| !t.trim().is_empty())
-        {
+        if let Some(t) = token.filter(|t| !t.trim().is_empty()) {
             let mut auth = header::HeaderValue::from_str(&format!("Bearer {}", t.trim()))
                 .map_err(|_| "令牌格式无效")?;
             auth.set_sensitive(true);

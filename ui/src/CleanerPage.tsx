@@ -22,6 +22,7 @@ import {
 import { Overlay } from "./overlays";
 import { DriveChart, distribution, driveOf, format } from "./cleanerDrives";
 
+import {AiDetail,AiResult,AiButton,cleaner,useAiCache} from "./ai";
 const labels = {
   safe: "可安心清理",
   review: "需确认留存",
@@ -284,6 +285,7 @@ export function CleanerPage({ active = true }: { active?: boolean }) {
   const selected = visible.filter(
     (i) => i.tier !== "locked" && picked.includes(i.id),
   );
+  useAiCache((items??[]).map(cleaner));
   const disabled = busy || !!progress;
   const close = () => {
     show(null);
@@ -388,8 +390,9 @@ export function CleanerPage({ active = true }: { active?: boolean }) {
       pick([]);
     });
   }
-  const actions = (item: Item) => (
+  const actions = (item: Item, inline=false) => (
     <div className="clean-actions" onClick={(e) => e.stopPropagation()}>
+      {inline&&<AiButton requests={[cleaner(item)]}>辨认</AiButton>}
       <button
         className="ghost"
         disabled={disabled}
@@ -565,6 +568,7 @@ export function CleanerPage({ active = true }: { active?: boolean }) {
                   </div>
                 );
               })}
+              <AiButton requests={selected.map(cleaner)}>AI 辨认已选（{selected.length}）</AiButton>
               <button
                 className="primary"
                 disabled={disabled || !selected.length}
@@ -647,7 +651,8 @@ export function CleanerPage({ active = true }: { active?: boolean }) {
                       {format(item.bytes)}
                       <small>{date(item.modified)}</small>
                     </div>
-                    {actions(item)}
+                    {actions(item,true)}
+                    <AiResult request={cleaner(item)}/>
                   </div>
                 ))}
               </section>
@@ -738,6 +743,7 @@ export function CleanerPage({ active = true }: { active?: boolean }) {
                     <p key={i}>· {c}</p>
                   ))}
                 </section>
+                <AiDetail request={cleaner(dialog)} close={close}/>
                 {alert}
               </div>
               {actions(dialog)}
