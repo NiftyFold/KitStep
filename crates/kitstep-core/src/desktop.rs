@@ -499,7 +499,12 @@ impl Desktop {
                     w.latest_version = tag;
                     w.release_url = crate::storage::release_link(repo, &w.latest_version);
                     if let Some(body) = value
-                        .filter(|v| v["tag_name"] == w.latest_version)
+                        .filter(|v| {
+                            v["tag_name"].as_str().is_some_and(|tag| {
+                                crate::source::version_tag(tag)
+                                    == crate::source::version_tag(&w.latest_version)
+                            })
+                        })
                         .and_then(|v| v["body"].as_str().map(String::from))
                     {
                         w.release_notes = body;

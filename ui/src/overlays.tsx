@@ -596,7 +596,8 @@ export function Details({
   onSeen: () => void;
   onInstall: () => void;
 }) {
-  const { binding: b, report: r, notes } = row;
+  const { binding: b, report: r } = row;
+  const { notes } = release(row);
   const [pattern, set] = useState(b.asset_pattern ?? "");
   const [history, logs] = useState<Detail["history"]>([]);
   const [backup, setBackup] = useState<Detail["rollback"]>(null);

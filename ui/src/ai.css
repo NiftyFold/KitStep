@@ -244,22 +244,37 @@ button.ai-hint {
 }
 .ai-summary {
   cursor: default;
-  padding-block: 7px;
-}
-.ai-summary .between > strong {
-  font-size: 12px;
-}
-.ai-summary .icon {
-  color: var(--blue);
-  width: 28px;
-  min-height: 28px;
   padding: 0;
 }
-.ai-summary svg {
+button.ai-toggle {
+  width: 100%;
+  min-height: 32px;
+  padding: 4px 12px;
+  gap: 8px;
+  border: 0;
+  color: var(--blue);
+  background: transparent;
+  font-size: 12px;
+  white-space: nowrap;
+}
+button.ai-toggle:hover {
+  background: var(--tint);
+}
+.ai-toggle small {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--muted);
+}
+.ai-toggle svg {
+  margin-left: auto;
+  flex: none;
   transition: transform 180ms;
 }
-.ai-summary [aria-expanded="true"] svg {
+.ai-toggle[aria-expanded="true"] svg {
   transform: rotate(180deg);
+}
+.ai-fold .ai-button {
+  margin: 6px 0 10px;
 }
 .ai-fold {
   display: grid;
@@ -270,6 +285,7 @@ button.ai-hint {
   grid-template-rows: 0fr;
 }
 .ai-fold > div {
+  padding-inline: 12px;
   min-height: 0;
   overflow: hidden;
 }
@@ -289,18 +305,16 @@ header .ai-button,
 }
 @media (min-width: 821px) {
   .list:has(.gridrow .ai-button) .gridrow {
-    grid-template-columns: 16px minmax(0, 1.2fr) minmax(110px, 1fr) minmax(
-        105px,
-        0.8fr
-      ) 272px;
+    grid-template-columns:
+      16px minmax(0, 1.2fr) minmax(110px, 1fr) minmax(105px, 0.8fr)
+      272px;
   }
 }
 @media (min-width: 821px) and (max-width: 1100px) {
   .list:has(.gridrow .ai-button) .gridrow {
-    grid-template-columns: 16px minmax(0, 1.2fr) minmax(95px, 1fr) minmax(
-        95px,
-        0.8fr
-      ) 234px;
+    grid-template-columns:
+      16px minmax(0, 1.2fr) minmax(95px, 1fr) minmax(95px, 0.8fr)
+      234px;
   }
   .gridrow .ai-button svg {
     display: none;

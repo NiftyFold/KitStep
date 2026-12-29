@@ -55,7 +55,7 @@ fn endpoint(base: &str) -> Result<Url> {
 }
 
 impl Config {
-    fn validate(&self) -> Result<Url> {
+    pub(super) fn validate(&self) -> Result<Url> {
         ensure!(
             matches!(
                 self.ai_provider_preset.as_str(),
@@ -156,7 +156,7 @@ pub async fn list_models(d: &Desktop, base_url: String, typed: String) -> Result
 
 pub(super) struct Chat {
     client: Client,
-    url: Url,
+    pub(super) url: Url,
     key: String,
     pub model: String,
 }

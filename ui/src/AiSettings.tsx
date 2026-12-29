@@ -239,6 +239,12 @@ export function AiSettings() {
           command,
           command === "ai_save" ? { config, key } : {},
         );
+        if (
+          !next.ready ||
+          next.config.ai_model !== status.config.ai_model ||
+          next.config.ai_base_url !== status.config.ai_base_url
+        )
+          ai?.clear();
         ai?.setStatus(next);
         if (command === "ai_clear_cache") {
           ai?.clear();
@@ -246,7 +252,6 @@ export function AiSettings() {
         } else {
           if (command === "ai_save") {
             set(next.config);
-            if (next.config.ai_model !== status.config.ai_model) ai?.clear();
           }
           secret("");
           show(

@@ -1,5 +1,7 @@
 mod expanded;
 mod limits;
+mod notes;
+pub(crate) use notes::version_tag;
 #[cfg(any(windows, test))]
 mod proxy;
 

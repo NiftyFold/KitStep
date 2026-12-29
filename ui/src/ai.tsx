@@ -64,7 +64,7 @@ export const release = (r: Row) => ({
   kind: "release" as const,
   repo: r.binding.repository,
   tag: r.report.latest || r.binding.watch?.latest_version || "",
-  notes: r.notes ?? r.binding.watch?.release_notes ?? "",
+  notes: r.notes?.trim() ? r.notes : (r.binding.watch?.release_notes ?? ""),
   pre: r.binding.include_prerelease,
 });
 export const eligible = (r: Row) =>
@@ -76,6 +76,14 @@ export const eligible = (r: Row) =>
     (r.report.status === "NeedsConfirmation" &&
       !r.binding.verified &&
       !!r.report.latest));
+export function releaseCache(rows: Row[]) {
+  return rows.filter(eligible).flatMap((row): Request[] => {
+    const request = release(row);
+    return request.notes.trim()
+      ? [request, { ...request, kind: "release_translation" }]
+      : [request];
+  });
+}
 type Release = ReturnType<typeof release>;
 type Translation = Omit<Release, "kind"> & { kind: "release_translation" };
 type Request =
@@ -99,18 +107,50 @@ type Progress = {
   results: Outcome[];
 };
 
-export function useAiController(open: () => void) {
+export function useAiController(
+  open: () => void,
+  notify: (message: string) => void,
+) {
+  const [expanded, setExpanded] = useState(new Set<string>());
+  const revision = useRef(0);
+  function fold(requests: Request[], expand: boolean) {
+    setExpanded((old) => {
+      const next = new Set(old);
+      for (const request of requests) {
+        const key = JSON.stringify(request);
+        if (expand) next.add(key);
+        else next.delete(key);
+      }
+      return next;
+    });
+  }
+  function clear(requests?: Request[]) {
+    if (requests) {
+      fold(requests, false);
+      setAnswers((old) => {
+        const next = { ...old };
+        for (const request of requests) delete next[JSON.stringify(request)];
+        return next;
+      });
+    } else {
+      revision.current++;
+      setAnswers({});
+      setExpanded(new Set());
+    }
+  }
   const [status, setStatus] = useState(initial);
   const [answers, setAnswers] = useState<Record<string, Outcome>>({});
   const [progress, report] = useState<Progress>();
   const active = useRef("");
   const cancelled = useRef("");
-  const refresh = () =>
-    invoke<AiStatus>("ai_status")
+  const refresh = () => {
+    const generation = revision.current;
+    return invoke<AiStatus>("ai_status")
       .then((s) => {
-        if (s) setStatus(s);
+        if (s && generation === revision.current) setStatus(s);
       })
       .catch(() => {});
+  };
   useEffect(() => {
     if (isTauri()) void refresh();
   }, []);
@@ -129,11 +169,13 @@ export function useAiController(open: () => void) {
   );
   const preload = useCallback(
     (requests: Request[]) => {
+      const generation = revision.current;
       let live = true;
       if (requests.length)
         void invoke<Outcome[]>("ai_cached", { requests })
           .then((rows) => {
-            if (live && rows?.length) merge(requests, rows, true);
+            if (live && generation === revision.current && rows?.length)
+              merge(requests, rows, true);
           })
           .catch(() => {});
       return () => {
@@ -142,26 +184,37 @@ export function useAiController(open: () => void) {
     },
     [merge],
   );
-  async function run(requests: Request[], force = false) {
-    if (!status.ready || !requests.length || active.current) return;
-    if (
-      !force &&
-      requests.every(
-        (r) =>
-          "kind" in r &&
-          r.kind === "release" &&
-          answers[JSON.stringify(r)]?.answer,
-      )
-    ) {
-      merge(
-        requests,
-        requests.map((r, index) => ({ ...answers[JSON.stringify(r)], index })),
-      );
+  async function run(selected: Request[], force = false) {
+    if (!status.ready || !selected.length || active.current) return;
+    const first = selected[0];
+    const cards = "cleaner_id" in first || first.kind === "release";
+    const large = cards && selected.length >= 3;
+    if (cards) fold(selected, !large);
+    const requests = selected.filter(
+      (r) =>
+        force ||
+        ("kind" in r && r.kind === "repo") ||
+        !answers[JSON.stringify(r)]?.answer,
+    );
+    const reused = selected.length - requests.length;
+    const complete = (count: number) => {
+      if (large && count > 0) {
+        const action = "cleaner_id" in first ? "识别" : "速阅";
+        notify(`已完成 ${count} 项 AI ${action}，点击对应条目展开查看`);
+      }
+    };
+    if (!requests.length) {
+      complete(reused);
       return;
     }
     const job = crypto.randomUUID();
     active.current = job;
-    report({ stage: "正在准备", done: 0, total: requests.length, results: [] });
+    report({
+      stage: "正在准备",
+      done: reused,
+      total: selected.length,
+      results: [],
+    });
     const received = new Set<number>();
     let stop: (() => void) | undefined;
     try {
@@ -170,7 +223,7 @@ export function useAiController(open: () => void) {
         ({ payload: [id, p] }) => {
           if (job === id && active.current === id) {
             for (const row of p.results) received.add(row.index);
-            report(p);
+            report({ ...p, done: p.done + reused, total: selected.length });
             merge(requests, p.results);
           }
         },
@@ -182,6 +235,8 @@ export function useAiController(open: () => void) {
         requests,
         rows.filter((row) => !received.has(row.index)),
       );
+      if (cancelled.current !== job)
+        complete(reused + rows.filter((row) => row.answer).length);
     } catch (e) {
       merge(
         requests,
@@ -205,7 +260,9 @@ export function useAiController(open: () => void) {
       cancelled.current = active.current;
       return invoke("ai_cancel", { job: active.current });
     },
-    clear: () => setAnswers({}),
+    clear,
+    expanded: (request: Request) => expanded.has(JSON.stringify(request)),
+    fold,
     ignore: (request: Request) =>
       setAnswers((old) => ({
         ...old,
@@ -222,6 +279,7 @@ export const useAi = () => useContext(AiContext);
 export function useAiCache(
   requests: Request[],
   controller?: ReturnType<typeof useAiController>,
+  refreshOn?: unknown,
 ) {
   const context = useAi();
   const ai = controller ?? context;
@@ -229,7 +287,13 @@ export function useAiCache(
   const signature = preload ? JSON.stringify(requests) : "";
   useEffect(
     () => preload?.(JSON.parse(signature)),
-    [preload, signature, ai?.status.config.ai_model],
+    [
+      preload,
+      signature,
+      ai?.status.config.ai_model,
+      ai?.status.config.ai_base_url,
+      refreshOn,
+    ],
   );
 }
 export function AiProgress() {
@@ -290,7 +354,7 @@ export function AiResult({
 }) {
   const ai = useAi();
   const row = ai?.result(request);
-  const [folded, fold] = useState<Outcome>();
+
   if (row?.error)
     return (
       <div className="ai-result danger" role="alert">
@@ -299,57 +363,61 @@ export function AiResult({
     );
   const a = row?.answer;
   if (!a) return null;
-  if (a.kind === "cleaner")
-    return (
-      <div className="ai-result">
-        <div>
-          <strong>AI 识别结果</strong>
-        </div>
-        <div>
-          <b>这是什么</b>
-          {a.software_guess}
-        </div>
-        <div>
-          <b>删除影响</b>
-          {a.delete_impact}
-        </div>
-        {a.confidence_note && <small>{a.confidence_note}</small>}
-      </div>
-    );
   if (a.kind === "release_translation") return null;
-  if (a.kind === "release") {
-    const expanded = folded !== row;
+  if (a.kind === "release" || a.kind === "cleaner") {
+    const expanded = !!ai?.expanded(request);
+    const title = a.kind === "release" ? "AI 更新速阅" : "AI 识别结果";
     return (
       <div
         className="ai-result ai-summary"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="between">
-          <strong>AI 更新速阅</strong>
-          <button
-            className="icon ghost"
-            aria-expanded={expanded}
-            aria-label={expanded ? "收起 AI 更新速阅" : "展开 AI 更新速阅"}
-            onClick={(e) => {
-              e.stopPropagation();
-              fold(expanded ? row : undefined);
-            }}
-          >
-            <ChevronDown size={16} />
-          </button>
-        </div>
-        <div className="ai-fold" aria-hidden={!expanded}>
+        <button
+          className="ai-toggle"
+          aria-expanded={expanded}
+          aria-label={`${expanded ? "收起" : "展开"} ${title}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            ai?.fold([request], !expanded);
+          }}
+        >
+          <strong>{title}</strong>
+          {!expanded && <small>已缓存</small>}
+          <ChevronDown size={16} />
+        </button>
+        <div className="ai-fold" aria-hidden={!expanded} inert={!expanded}>
           <div>
-            <strong>{a.advice}</strong>
-            <ul>
-              {a.bullets.slice(0, 3).map((b, i) => (
-                <li key={i}>{b}</li>
-              ))}
-            </ul>
-            <div>
-              <b>注意</b>
-              {a.compat}
-            </div>
+            {a.kind === "release" ? (
+              <>
+                <strong>{a.advice}</strong>
+                <ul>
+                  {a.bullets.slice(0, 3).map((b, i) => (
+                    <li key={i}>{b}</li>
+                  ))}
+                </ul>
+                <div>
+                  <b>注意</b>
+                  {a.compat}
+                </div>
+              </>
+            ) : (
+              <>
+                <div>
+                  <b>这是什么</b>
+                  {a.software_guess}
+                </div>
+                <div>
+                  <b>删除影响</b>
+                  {a.delete_impact}
+                </div>
+                {a.confidence_note && <small>{a.confidence_note}</small>}
+              </>
+            )}
+            {expanded && (
+              <AiButton requests={[request]} force>
+                {a.kind === "release" ? "重新生成" : "重新识别"}
+              </AiButton>
+            )}
           </div>
         </div>
       </div>
@@ -397,7 +465,7 @@ function OriginalNotes({
   const result = ai.result(translation);
   const [original, showOriginal] = useState(true);
   const [open, toggle] = useState(!summarized);
-  useAiCache(open ? [translation] : []);
+
   const answer = result?.answer;
   const chinese =
     answer?.kind === "release_translation" ? answer.translation : undefined;
@@ -501,15 +569,11 @@ export function AiDetail({
   if (!available) return <>{children}</>;
   return (
     <>
-      <AiButton requests={[request]} force={!!done}>
-        {isFile
-          ? done
-            ? "重新识别"
-            : "AI 识别"
-          : done
-            ? "重新生成"
-            : "AI 划重点"}
-      </AiButton>
+      {(!done || !ai.expanded(request)) && (
+        <AiButton requests={[request]}>
+          {isFile ? "AI 识别" : "AI 划重点"}
+        </AiButton>
+      )}
       <AiResult request={request} />
       {!isFile && request.kind === "release" && request.notes.trim() ? (
         <OriginalNotes

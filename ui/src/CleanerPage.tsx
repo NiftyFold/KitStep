@@ -22,7 +22,7 @@ import {
 import { Overlay } from "./overlays";
 import { DriveChart, distribution, driveOf, format } from "./cleanerDrives";
 
-import {AiDetail,AiResult,AiButton,cleaner,useAiCache} from "./ai";
+import {AiDetail,AiResult,AiButton,cleaner,useAi,useAiCache} from "./ai";
 const labels = {
   safe: "可安心清理",
   review: "需确认留存",
@@ -285,7 +285,8 @@ export function CleanerPage({ active = true }: { active?: boolean }) {
   const selected = visible.filter(
     (i) => i.tier !== "locked" && picked.includes(i.id),
   );
-  useAiCache((items??[]).map(cleaner));
+  const ai = useAi();
+  useAiCache(active && items ? items.map(cleaner) : []);
   const disabled = busy || !!progress;
   const close = () => {
     show(null);
@@ -326,6 +327,7 @@ export function CleanerPage({ active = true }: { active?: boolean }) {
     }
   }
   async function scan() {
+    if (items) ai?.clear(items.map(cleaner));
     chooseDrive("");
     setItems(null);
     pick([]);

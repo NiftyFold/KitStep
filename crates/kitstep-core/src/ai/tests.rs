@@ -90,6 +90,7 @@ fn file(n: usize) -> Input {
         path: format!(r"C:\Users\RUNNER~1\AppData\Local\Temp\pending\{n}.exe"),
         bytes: 4321,
         modified: 40,
+        signature: 42,
         product: "样例".into(),
         version: "2".into(),
         publisher: "Local".into(),
@@ -308,7 +309,10 @@ async fn summaries_only_use_public_release_body_and_cap_bullets() -> Result<()> 
         )
         .await?;
     assert!(matches!(&rows[0].answer,Some(Answer::Release{bullets,..}) if bullets.len()==3));
-    assert_ne!(input("old").key("m"), input("new").key("m"));
+    assert_ne!(
+        input("old").key("m", Some("local")),
+        input("new").key("m", Some("local"))
+    );
     Ok(())
 }
 
@@ -475,5 +479,186 @@ async fn cancel_during_translation_does_not_cache() -> Result<()> {
         .await?;
     assert!(token.load(Ordering::Acquire) && rows.is_empty());
     assert_eq!(d.store.ai_count()?, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn discovered_release_uses_drawer_version_across_auth_scopes_and_restart() -> Result<()> {
+    use crate::{InstallMode, storage::ManagedApp};
+    let (dir, d) = desktop();
+    let exe = dir.path().join("CC Switch.exe");
+    std::fs::write(&exe, b"fixture")?;
+    let repo = "farion1231/cc-switch";
+    let mut app = ManagedApp::new("CC Switch".into(), exe, InstallMode::Portable, repo.into())?;
+    app.verified = false;
+    d.store.save(&app)?;
+    d.secrets.set_github_token("fixture-token")?;
+    let body = "CC Switch v4.0.64\n\nImproved stability.";
+    let release = |tag: &str, notes: &str| {
+        json!({
+            "tag_name": tag, "draft":false, "prerelease":false, "assets":[], "body": notes
+        })
+    };
+    let auth_key = d.github()?.key(repo, false);
+    d.store.record_check(
+        &auth_key,
+        1,
+        Some(("auth", &serde_json::to_vec(&release("v4.0.64", body))?)),
+        None,
+    )?;
+    let row = d.detail(&app.id).await?.row;
+    assert!(!row.binding.verified);
+    assert_eq!(row.notes.as_deref(), Some(body));
+    assert_eq!(row.report.latest.as_deref(), Some("v4.0.64"));
+    let gh = github(server(1, move |request, headers, _| {
+        assert!(!headers.to_ascii_lowercase().contains("authorization"));
+        assert_eq!(
+            request,
+            "GET /repos/farion1231/cc-switch/releases/tags/v4.0.64 HTTP/1.1"
+        );
+        (200, release("4.0.64", body))
+    }));
+    d.store.record_check(
+        &gh.key(repo, false),
+        1,
+        Some((
+            "latest",
+            &serde_json::to_vec(&release("v4.0.65", "other version"))?,
+        )),
+        None,
+    )?;
+    let summary = |tag: &str| Input::Release {
+        repo: repo.into(),
+        tag: tag.into(),
+        pre: false,
+        notes: row.notes.clone().unwrap(),
+    };
+    let translate = Input::ReleaseTranslation {
+        repo: repo.into(),
+        tag: "4.0.64".into(),
+        pre: false,
+        notes: body.into(),
+    };
+    let llm = server(2, move |_, _, payload| {
+        let inputs: Value =
+            serde_json::from_str(payload["messages"][1]["content"].as_str().unwrap()).unwrap();
+        assert_eq!(inputs[0]["notes"], body);
+        response(
+            json!([{"id":0,"translation":"改进稳定性","advice":"升级","bullets":["稳定性"],"compat":"无"}]),
+        )
+    });
+    let cfg = config(llm);
+    save(&d, cfg.clone(), String::new())?;
+    let session = Session {
+        db: &d.store,
+        chat: client::Chat::new(&d, cfg.clone(), String::new())?,
+        github: Some(gh),
+    };
+    let cancel = AtomicBool::new(false);
+    for input in [summary("v4.0.64"), translate] {
+        let results = session.process(&[input], false, &cancel, |_| {}).await?;
+        assert!(results[0].answer.is_some(), "{:?}", results[0].error);
+    }
+    let reopened = StateStore::open(&d.paths)?;
+    assert_eq!(
+        cached(&reopened, &[summary("4.0.64"), summary("v4.0.65")])?.len(),
+        1
+    );
+    assert_eq!(cached(&reopened, &[summary("4.0.64")])?[0].index, 0);
+    assert_eq!(reopened.ai_count()?, 2);
+    for other in [
+        Config {
+            ai_model: "other".into(),
+            ..cfg.clone()
+        },
+        config("http://localhost:5678/v1".into()),
+    ] {
+        save(&d, other, String::new())?;
+        assert!(cached(&reopened, &[summary("v4.0.64")])?.is_empty());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn public_notes_match_nonfirst_release_and_distinguish_empty_from_failed_checks() -> Result<()>
+{
+    let (_dir, d) = desktop();
+    let gh = github(server(2, |req, _, _| {
+        if req.contains("tags/v3 ") {
+            return (503, json!({}));
+        }
+        (
+            200,
+            json!({"tag_name":"v4","draft":true,"prerelease":false,"body":"private"}),
+        )
+    }));
+    let release = |tag: &str, body: &str| json!({"tag_name":tag,"body":body,"draft":false,"prerelease":false,"assets":[]});
+    let list = json!([
+        release("v9", "latest"),
+        release("v2", "body"),
+        release("v1", "  \n")
+    ]);
+    d.store.record_check(
+        &gh.key("owner/tool", true),
+        1,
+        Some(("list", &serde_json::to_vec(&list)?)),
+        None,
+    )?;
+    let input = |tag: &str| Input::Release {
+        repo: "owner/tool".into(),
+        tag: tag.into(),
+        pre: false,
+        notes: String::new(),
+    };
+    assert_eq!(
+        input("2").metadata(&d.store, Some(&gh)).await?["notes"],
+        "body"
+    );
+    let missing = "未找到这个版本的公开发布说明，请检查更新后重试";
+    assert_eq!(
+        input("1")
+            .metadata(&d.store, Some(&gh))
+            .await
+            .unwrap_err()
+            .to_string(),
+        missing
+    );
+    for tag in ["v3", "v4"] {
+        assert_ne!(
+            input(tag)
+                .metadata(&d.store, Some(&gh))
+                .await
+                .unwrap_err()
+                .to_string(),
+            missing
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn cleaner_cache_requires_matching_file_stamp_after_restart() -> Result<()> {
+    let (_dir, d) = desktop();
+    let cfg = config("http://localhost:11434/v1".into());
+    save(&d, cfg.clone(), String::new())?;
+    let input = file(1);
+    let answer = Answer::Cleaner {
+        software_guess: "安装包".into(),
+        delete_impact: "需重新下载".into(),
+        confidence_note: String::new(),
+    };
+    let key = input.key(&cfg.ai_model, Some(cfg.validate()?.as_str()));
+    d.store
+        .cache_ai(&key, input.kind(), &cfg.ai_model, &answer)?;
+    let reopened = StateStore::open(&d.paths)?;
+    let mut replaced = file(1);
+    if let Input::Cleaner { signature, .. } = &mut replaced {
+        *signature += 1;
+    }
+    let hits = cached(&reopened, &[replaced, file(1), file(2)])?;
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].index, 1);
+    reopened.clear_ai_cache()?;
+    assert!(cached(&d.store, &[file(1)])?.is_empty());
     Ok(())
 }

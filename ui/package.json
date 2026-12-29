@@ -1,14 +1,14 @@
 {
   "name": "kitstep-ui",
   "private": true,
-  "version": "1.2.1",
+  "version": "1.2.2",
   "license": "GPL-3.0-only",
   "repository": "https://github.com/NiftyFold/KitStep",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "test": "node --test tests/*.test.mjs",
+    "test": "node --test --test-concurrency=1 tests/*.test.mjs",
     "typecheck": "tsc --noEmit",
     "tauri": "cd .. && tauri",
     "icons": "tauri icon public/kitstep.svg -o ../target/generated-icons && node icons.mjs"

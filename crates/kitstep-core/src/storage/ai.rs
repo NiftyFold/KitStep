@@ -21,12 +21,12 @@ impl StateStore {
             .execute("REPLACE INTO app_settings VALUES(4,?)", [json(config)?])?;
         Ok(())
     }
-    pub(crate) fn cached_ai(&self, key: &str) -> Result<Option<Answer>> {
+    pub(crate) fn cached_ai(&self, key: &str, model: Option<&str>) -> Result<Option<Answer>> {
         let raw: Option<String> = self
             .db()
             .query_row(
-                "SELECT payload_json FROM ai_cache WHERE cache_key=?",
-                [key],
+                "SELECT payload_json FROM ai_cache WHERE cache_key=?1 AND (?2 IS NULL OR model=?2)",
+                params![key, model],
                 |r| r.get(0),
             )
             .optional()?;

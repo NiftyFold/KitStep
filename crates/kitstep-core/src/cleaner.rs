@@ -294,6 +294,7 @@ impl Cleaner {
             path: i.path.to_string_lossy().into_owned(),
             bytes: i.bytes,
             modified: i.modified,
+            signature: i.stamp.signature,
             product: i.product_name.clone().unwrap_or_else(|| i.app.clone()),
             publisher: i.company_name.clone().unwrap_or_default(),
             version: i.package_version.clone().unwrap_or_default(),

@@ -190,10 +190,10 @@ function fixture(enabled, version) {
         return null;
     }
   }
-  return { ipc, calls, status };
+  return { ipc, calls, status, apps, files, answer };
 }
 
-async function render(t, enabled = true) {
+async function render(t, enabled = true, setup) {
   const { window } = new JSDOM("<div id='root'></div>", {
     url: "https://kitstep.test",
   });
@@ -210,6 +210,7 @@ async function render(t, enabled = true) {
   });
   window.HTMLElement.prototype.scrollIntoView = () => {};
   const db = fixture(enabled, pkg.version);
+  setup?.(db);
   mockIPC((cmd, args) => db.override?.(cmd, args) ?? db.ipc(cmd, args), {
     shouldMockEvents: true,
   });
@@ -285,7 +286,7 @@ test("single and selected identification preserve safety tiers and selections", 
   assert.equal(q(".safe .clean-row input").checked, true);
   await click(".review .clean-row input");
   await button("AI 识别已选（2）");
-  assert.equal(jobs(db)[1].requests.length, 2);
+  assert.deepEqual(jobs(db)[1].requests, [{ cleaner_id: "safe" }]);
   assert.match(q(".review .ai-result").textContent, /删除影响/);
   await click(".safe .clean-row");
   assert.match(q(".clean-detail").textContent, /这是什么/);
@@ -357,10 +358,15 @@ test("progress is scoped to the active job and cancellation reaches the core", a
 });
 
 test("cached results open without calling the model and clearing removes them", async (t) => {
-  const db = await render(t);
-  db.status.cache_count = 1;
+  const db = await render(t, true, (db) => {
+    db.status.cache_count = 1;
+  });
   db.override = (cmd, args) => {
-    if (cmd === "ai_cached" && args.requests[0]?.cleaner_id)
+    if (
+      cmd === "ai_cached" &&
+      db.status.cache_count &&
+      args.requests[0]?.cleaner_id
+    )
       return [
         {
           index: 0,
@@ -371,17 +377,42 @@ test("cached results open without calling the model and clearing removes them", 
           },
         },
       ];
-    if (cmd === "ai_clear_cache") return { ...db.status, cache_count: 0 };
+    if (cmd === "ai_clear_cache") {
+      db.status.cache_count = 0;
+      return { ...db.status };
+    }
   };
   await scan();
   assert.match(q(".clean-row").textContent, /已缓存的安装包/);
+  assert.ok(q('.clean-row .ai-toggle[aria-expanded="false"]'));
+  await click(".clean-row .ai-toggle strong");
+  assert.ok(q('.clean-row .ai-toggle[aria-expanded="true"]'));
+  await act(async () =>
+    q(".clean-row .ai-toggle svg").dispatchEvent(
+      new window.MouseEvent("click", { bubbles: true }),
+    ),
+  );
+  assert.ok(q('.clean-row .ai-toggle[aria-expanded="false"]'));
+  assert.ok(!q(".drawer") && q(".clean-row input").checked);
+  await click(".clean-row .ai-button");
+  await click("nav button:last-child");
+  await click("nav button:nth-child(3)");
+  assert.ok(q('.clean-row .ai-toggle[aria-expanded="true"]'));
+  await button("重新扫描");
+  assert.ok(q('.clean-row .ai-toggle[aria-expanded="false"]'));
+  await click(".clean-row");
+  assert.ok(q('.clean-detail .ai-toggle[aria-expanded="false"]'));
+  await click(".clean-detail .ai-button");
+  assert.ok(q('.clean-row .ai-toggle[aria-expanded="true"]'));
+  await click(".clean-detail .ai-toggle");
+  assert.ok(q('.clean-row .ai-toggle[aria-expanded="false"]'));
+  await click('.drawer [aria-label="关闭"]');
   assert.equal(jobs(db).length, 0);
   assert.ok(
     db.calls.some(
       ([c, a]) => c === "ai_cached" && a.requests[0]?.kind === "release",
     ),
   );
-  await click(".review .clean-row .ai-button");
   await click("nav button:last-child");
   await button("清空 AI 本地缓存（1 条）");
   await click("nav button:nth-child(3)");
@@ -568,4 +599,137 @@ test("stale model lists cannot replace a different provider's suggestions", asyn
   await act(async () => reply(["stale"]));
   await click("#model-id");
   assert.equal(q("#model-options").textContent, "gpt-4o-mini");
+});
+
+function ccSwitch(db, tag = "v4.0.64") {
+  const row = db.apps[0];
+  row.binding.verified = false;
+  row.binding.mode = row.report.app.mode = "Portable";
+  row.binding.repository = row.report.repository = "farion1231/cc-switch";
+  row.report.latest = tag;
+  row.report.status = "UpdateAvailable";
+  row.report.local.normalized = "4.0.59";
+  row.notes = "CC Switch v4.0.64\n\nImproved update stability.";
+}
+
+for (const tag of ["v4.0.64", "4.0.64"]) {
+  test(
+    "CC Switch pending source uses one body in list, drawer and translation " +
+      tag,
+    async (t) => {
+      const db = await render(t, true, (db) => ccSwitch(db, tag));
+      const expected = {
+        kind: "release",
+        tag,
+        repo: "farion1231/cc-switch",
+        notes: db.apps[0].notes,
+        pre: false,
+      };
+      assert.match(
+        q('.item:has([aria-label="选择 CC Switch"])').textContent,
+        /待确认来源/,
+      );
+      await click('.item:has([aria-label="选择 CC Switch"]) .ai-button');
+      assert.deepEqual(jobs(db)[0].requests, [expected]);
+      await click(".item .ai-toggle");
+      assert.ok(!q(".drawer"));
+      await click('.item:has([aria-label="选择 CC Switch"])');
+      assert.ok(q('.drawer .ai-toggle[aria-expanded="false"]'));
+      await button("AI 划重点");
+      assert.ok(q('.item .ai-toggle[aria-expanded="true"]'));
+      assert.equal(jobs(db).length, 1);
+      await click(".ai-original summary");
+      await act(async () =>
+        q(".ai-original").dispatchEvent(new window.Event("toggle")),
+      );
+      assert.match(
+        q(".ai-original .markdown").textContent,
+        /CC Switch v4.0.64/,
+      );
+      await button("AI 翻译成中文");
+      assert.deepEqual(jobs(db)[1].requests, [
+        { ...expected, kind: "release_translation" },
+      ]);
+    },
+  );
+}
+
+function preloadAll(db) {
+  ccSwitch(db);
+  db.status.cache_count = 4;
+  db.override = (cmd, args) => {
+    if (cmd === "ai_cached")
+      return args.requests.map((r, index) => ({
+        index,
+        answer:
+          r.kind === "release_translation"
+            ? { kind: r.kind, translation: "本地译文" }
+            : db.answer(r),
+      }));
+  };
+}
+test("startup restores collapsed summaries and translation with no AI jobs", async (t) => {
+  const db = await render(t, true, preloadAll);
+  assert.equal(
+    document.querySelectorAll('.item .ai-toggle[aria-expanded="false"]').length,
+    2,
+  );
+  await click('.item:has([aria-label="选择 CC Switch"]) .ai-button');
+  await click("nav button:last-child");
+  await click("nav button:first-child");
+  assert.ok(q('.item .ai-toggle[aria-expanded="true"]'));
+  await button("扫描本机");
+  assert.equal(
+    document.querySelectorAll('.item .ai-toggle[aria-expanded="false"]').length,
+    2,
+  );
+  await click('.item:has([aria-label="选择 CC Switch"]) .ai-button');
+  await click('.item:has([aria-label="选择 CC Switch"])');
+  assert.ok(q('.drawer .ai-toggle[aria-expanded="true"]'));
+  await click(".ai-original summary");
+  await act(async () =>
+    q(".ai-original").dispatchEvent(new window.Event("toggle")),
+  );
+  await button("中文译文");
+  assert.match(q(".ai-original .markdown").textContent, /本地译文/);
+  assert.equal(jobs(db).length, 0);
+});
+test("disabling AI hides all restored cards and reenabling starts folded", async (t) => {
+  const db = await render(t, true, preloadAll);
+  await click(".item .ai-toggle");
+  await scan();
+  await click(".clean-row .ai-toggle");
+  await click("nav button:last-child");
+  await click("#ai-settings [role=switch]");
+  await click("nav button:first-child");
+  assert.ok(!q(".ai-result, .ai-button"));
+  await click("nav button:nth-child(3)");
+  assert.ok(!q(".ai-result, .ai-button"));
+  await click("nav button:last-child");
+  await click("#ai-settings [role=switch]");
+  await button("保存配置");
+  await click("nav button:first-child");
+  assert.ok(q('.item .ai-toggle[aria-expanded="false"]'));
+  await click("nav button:nth-child(3)");
+  assert.ok(q('.clean-row .ai-toggle[aria-expanded="false"]'));
+  assert.equal(jobs(db).length, 0);
+});
+test("large batch reuses existing summaries and leaves selected cards folded", async (t) => {
+  const db = await render(t, true, (db) => {
+    const third = structuredClone(db.apps[0]);
+    third.binding.id = "third";
+    third.binding.repository = "example/third";
+    db.apps.push(third);
+  });
+  await click(".item .ai-button");
+  await click(".legend input");
+  await button("AI 更新速阅（3）");
+  assert.equal(jobs(db)[1].requests.length, 2);
+  assert.equal(
+    document.querySelectorAll('.item .ai-toggle[aria-expanded="false"]').length,
+    3,
+  );
+  assert.match(q(".toast-stack").textContent, /已完成 3 项 AI 速阅/);
+  await button("AI 更新速阅（3）");
+  assert.equal(jobs(db).length, 2);
 });

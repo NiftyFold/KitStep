@@ -73,12 +73,22 @@ fn parse(content: &str) -> Result<Vec<Value>> {
     }
 }
 pub fn cached(db: &StateStore, inputs: &[Input]) -> Result<Vec<Outcome>> {
-    cached_for(db, inputs, &db.ai_config()?.ai_model)
+    let config = db.ai_config()?;
+    cached_for(db, inputs, &config.ai_model, config.validate()?.as_str())
 }
-fn cached_for(db: &StateStore, inputs: &[Input], model: &str) -> Result<Vec<Outcome>> {
+fn cached_for(
+    db: &StateStore,
+    inputs: &[Input],
+    model: &str,
+    endpoint: &str,
+) -> Result<Vec<Outcome>> {
     let mut hits = Vec::new();
     for (index, input) in inputs.iter().enumerate() {
-        if let Some(answer) = db.cached_ai(&input.key(model))? {
+        let mut answer = db.cached_ai(&input.key(model, Some(endpoint)), None)?;
+        if answer.is_none() && !matches!(input, Input::Repo { .. }) {
+            answer = db.cached_ai(&input.key(model, None), Some(model))?;
+        }
+        if let Some(answer) = answer {
             hits.push(Outcome {
                 index,
                 answer: Some(answer),
@@ -137,7 +147,7 @@ impl Session<'_> {
             match result {
                 Ok(answer) => {
                     self.db.cache_ai(
-                        &input.key(&self.chat.model),
+                        &input.key(&self.chat.model, Some(self.chat.url.as_str())),
                         input.kind(),
                         &self.chat.model,
                         &answer,
@@ -173,7 +183,7 @@ impl Session<'_> {
         let mut results = if force {
             Vec::new()
         } else {
-            cached_for(self.db, inputs, &self.chat.model)?
+            cached_for(self.db, inputs, &self.chat.model, self.chat.url.as_str())?
         };
         let pending: Vec<_> = (0..total)
             .filter(|i| !results.iter().any(|r| r.index == *i))

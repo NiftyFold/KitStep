@@ -1,4 +1,4 @@
-import {AiContext,AiButton,AiResult,AiProgress,useAiController,useAiCache,repository,eligible,release} from "./ai";
+import {AiContext,AiButton,AiResult,AiProgress,useAiController,useAiCache,releaseCache,repository,eligible,release} from "./ai";
 import {
   useEffect,
   useEffectEvent,
@@ -644,11 +644,11 @@ export function App() {
     select("");
     go(3);
     requestAnimationFrame(()=>document.getElementById("ai-settings")?.scrollIntoView({block:"start"}));
-  });
+  },say);
   const [lookup,setLookup]=useState<string[]>([]);
   const lookupPicked=unmatched.filter(c=>lookup.includes(c.report.app.executable)).map(c=>repository(c.report));
   const summaries=picked.filter(eligible).map(release);
-  useAiCache(apps.filter(eligible).map(release),ai);
+  useAiCache(page === 0 ? releaseCache(apps) : [], ai, apps);
   useAiCache(candidates.map(c=>repository(c.report)),ai);
   const scan = () =>
     run("扫描本机", async () => {
@@ -658,6 +658,7 @@ export function App() {
       inbox(res.items);
       searchUnmatched("");
       const fresh = await api.boot();
+      ai.fold([...releaseCache(apps), ...releaseCache(fresh.apps)], false);
       set(fresh);
       filter(0);
       search("");
