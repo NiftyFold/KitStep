@@ -97,7 +97,6 @@ pub fn open_dir(paths: &AppPaths, store: &StateStore) -> Result<PathBuf> {
 struct Usage {
     bytes: u64,
     files: u64,
-    jobs: usize,
 }
 fn walk(dir: &Path, remove: bool, usage: &mut Usage) -> Result<()> {
     let meta = fs::symlink_metadata(dir)?;
@@ -132,7 +131,7 @@ fn missing(e: &anyhow::Error) -> bool {
     e.downcast_ref::<io::Error>()
         .is_some_and(|e| e.kind() == io::ErrorKind::NotFound)
 }
-fn visit(paths: &AppPaths, s: &Settings, remove: bool, include_saved: bool) -> Result<Usage> {
+fn visit(paths: &AppPaths, s: &Settings, remove: bool) -> Result<Usage> {
     let root = base(paths, s).join(".kitstep-cache");
     let mut usage = Usage::default();
     if !directory(&root, false)? {
@@ -145,7 +144,7 @@ fn visit(paths: &AppPaths, s: &Settings, remove: bool, include_saved: bool) -> R
         let job = name
             .strip_prefix("job-")
             .is_some_and(|v| Uuid::parse_str(v).is_ok());
-        if !(job || include_saved && name == "saved") {
+        if !job && name != "saved" {
             continue;
         }
         let path = entry.path();
@@ -161,12 +160,11 @@ fn visit(paths: &AppPaths, s: &Settings, remove: bool, include_saved: bool) -> R
         {
             return Err(e);
         }
-        usage.jobs += usize::from(job);
     }
     Ok(usage)
 }
 fn inspect(paths: &AppPaths, s: &Settings) -> Result<CacheStatus> {
-    let u = visit(paths, s, false, true)?;
+    let u = visit(paths, s, false)?;
     Ok(CacheStatus {
         path: base(paths, s),
         is_custom: s.download_cache_dir.is_some(),
@@ -204,7 +202,7 @@ pub fn save(
 pub fn clean(paths: &AppPaths, store: &StateStore) -> Result<CleanResult> {
     let _guard = lock(paths)?;
     let s = store.settings()?;
-    let cleaned_bytes = visit(paths, &s, true, true)?.bytes;
+    let cleaned_bytes = visit(paths, &s, true)?.bytes;
     Ok(CleanResult {
         cleaned_bytes,
         status: inspect(paths, &s)?,
@@ -213,7 +211,52 @@ pub fn clean(paths: &AppPaths, store: &StateStore) -> Result<CleanResult> {
 pub fn sweep(paths: &AppPaths, store: &StateStore) -> Result<usize> {
     let _guard = lock(paths)?;
     super::rollback::expire(store)?;
-    Ok(visit(paths, &store.settings()?, true, false)?.jobs)
+    let root = base(paths, &store.settings()?).join(".kitstep-cache");
+    if !directory(&root, false)? {
+        return Ok(0);
+    }
+    let mut removed = 0;
+    for (parent, rollback) in [(root.clone(), false), (root.join("downloads"), true)] {
+        if !directory(&parent, false)? {
+            continue;
+        }
+        for entry in fs::read_dir(parent)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let owned = if rollback {
+                name.starts_with("rollback-")
+            } else {
+                name.strip_prefix("job-")
+                    .is_some_and(|s| Uuid::parse_str(s).is_ok())
+            };
+            let path = entry.path();
+            if !owned || linked(&fs::symlink_metadata(&path)?) || !entry.file_type()?.is_dir() {
+                continue;
+            }
+            // Do not recurse into extraction directories, saved installers or
+            // prepared rollback packages. "package" is the legacy partial.
+            for file in fs::read_dir(&path)? {
+                let file = file?;
+                let name = file.file_name();
+                let name = name.to_string_lossy();
+                if (name.ends_with(".part")
+                    || name == "download.json"
+                    || !rollback && name == "package")
+                    && file.file_type()?.is_file()
+                    && !linked(&fs::symlink_metadata(file.path())?)
+                {
+                    fs::remove_file(file.path())?;
+                }
+            }
+            match fs::remove_dir(path) {
+                Ok(()) => removed += 1,
+                Err(e) if e.kind() == io::ErrorKind::DirectoryNotEmpty => (),
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
+    Ok(removed)
 }
 
 fn fragment(value: &str) -> String {

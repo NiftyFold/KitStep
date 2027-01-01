@@ -84,9 +84,22 @@ fn sweep_only_generated_jobs() -> anyhow::Result<()> {
     let orphan = root.join(format!("job-{}", uuid::Uuid::new_v4()));
     fs::create_dir(&orphan)?;
     fs::write(orphan.join("package"), b"partial")?;
+    fs::write(orphan.join("download-0.part"), b"payload")?;
+    fs::write(orphan.join("download.json"), b"metadata")?;
+    fs::write(orphan.join("merged.part"), b"partial merge")?;
+    let recovery = root.join("downloads/rollback-fixture");
+    fs::create_dir_all(&recovery)?;
+    fs::write(recovery.join("package.exe"), b"recovery")?;
+    fs::write(recovery.join("download-1.part"), b"unfinished")?;
+    let saved = root.join("saved");
+    fs::create_dir(&saved)?;
+    fs::write(saved.join("other.part"), b"saved")?;
     fs::create_dir(paths.tmp.join("job-not-ours"))?;
     assert_eq!(sweep(&paths, &store)?, 1);
     assert!(!orphan.exists() && paths.tmp.join("job-not-ours").exists());
+    assert!(!recovery.join("download-1.part").exists());
+    assert_eq!(fs::read(recovery.join("package.exe"))?, b"recovery");
+    assert_eq!(fs::read(saved.join("other.part"))?, b"saved");
     Ok(())
 }
 

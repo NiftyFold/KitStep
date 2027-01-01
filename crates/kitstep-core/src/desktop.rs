@@ -1291,6 +1291,7 @@ impl Desktop {
                 if matches!(
                     event,
                     UpdateProgressEvent::Failed { .. }
+                        | UpdateProgressEvent::Cancelled { .. }
                         | UpdateProgressEvent::RolledBack { .. }
                         | UpdateProgressEvent::Completed { .. }
                 ) {
@@ -1364,6 +1365,9 @@ impl Desktop {
     ) -> Result<Vec<Progress>> {
         let mut results = Vec::with_capacity(targets.len());
         for target in targets {
+            if self.store.closing() {
+                break;
+            }
             let wrap = |event| Progress {
                 id: target.id.clone(),
                 event,
@@ -1701,13 +1705,15 @@ mod tests {
         let event = Progress {
             id: "app".into(),
             event: UpdateProgressEvent::Downloading {
+                transfer: "example".into(),
+                proxy_change: None,
                 downloaded_bytes: 3,
                 total_bytes: Some(7),
             },
         };
         assert_eq!(
             serde_json::to_value(&event)?,
-            serde_json::json!({"id":"app","stage":"Downloading","downloaded_bytes":3,"total_bytes":7})
+            serde_json::json!({"id":"app","stage":"Downloading","transfer":"example","downloaded_bytes":3,"total_bytes":7})
         );
         Ok(())
     }

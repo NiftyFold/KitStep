@@ -11,6 +11,7 @@ import {
   type Row,
   type Run,
 } from "./api";
+import { Transfer } from "./Transfer";
 import { DownloadRates } from "./speed";
 import { reason, size } from "./state";
 
@@ -64,17 +65,18 @@ function rollbackError(error: unknown) {
 }
 
 function Stage({
+  name,
   progress: p,
   rate,
   installer,
 }: {
+  name: string;
   progress: Progress;
   rate?: string;
   installer: boolean;
 }) {
   const label: Partial<Record<Progress["stage"], string>> = {
     Queued: installer ? "正在准备旧版安装包" : "正在准备回退",
-    Downloading: "正在下载旧版安装包",
     VerifyingChecksum: installer ? "正在校验旧版安装包" : "正在校验回退备份",
     StoppingProcess: installer ? "正在卸载当前版本" : "正在关闭软件",
     BackingUp: "正在备份当前版本",
@@ -82,38 +84,14 @@ function Stage({
     VerifyingInstall: "正在确认版本",
     CleaningUp: "正在清理临时文件",
   };
-  const download = p.stage === "Downloading";
-  const pct =
-    download && p.total_bytes
-      ? Math.round((100 * (p.downloaded_bytes ?? 0)) / p.total_bytes)
-      : null;
+  if (p.stage === "Downloading" || p.stage === "Paused")
+    return <Transfer name={name} event={p} speed={rate} />;
   return (
     <div role="status" className="my-4">
-      <p>
-        {label[p.stage] ?? "正在回退"}
-        {pct != null && " · " + pct + "%"}
-      </p>
-      <div
-        role="progressbar"
-        aria-label={label[p.stage]}
-        aria-valuenow={pct ?? undefined}
-        className="my-2 h-1.5 rounded-full overflow-hidden bg-slate-200/80 dark:bg-slate-700/70"
-      >
-        <div
-          className={
-            "h-full rounded-full bg-gradient-to-r from-blue-500 to-indigo-500 transition-all duration-300" +
-            (pct == null ? " shimmer" : "")
-          }
-          style={pct == null ? undefined : { width: pct + "%" }}
-        />
+      <p>{label[p.stage] ?? "正在回退"}</p>
+      <div role="progressbar" aria-label={label[p.stage]} className="transfer-track">
+        <div className="shimmer" />
       </div>
-      {download && (
-        <small>
-          {size(p.downloaded_bytes ?? 0)}
-          {p.total_bytes ? " / " + size(p.total_bytes) : ""} ·{" "}
-          {rate ?? "正在计算速度…"}
-        </small>
-      )}
     </div>
   );
 }
@@ -151,7 +129,7 @@ export function RollbackBody({
           <p>这份备份只能使用一次。回退后仍可选择更新到新版。</p>
         </>
       )}
-      {running && <Stage installer={installer} {...phase} />}
+      {running && <Stage name={name} installer={installer} {...phase} />}
       {phase.status === "ConfirmUninstall" && (
         <>
           <h3>需要先卸载当前版本</h3>
@@ -254,6 +232,10 @@ export function RollbackDialog({
         );
         result = await api.rollback(id, info.generation, token);
       } catch (e) {
+        if (String(e).includes("已取消下载")) {
+          close();
+          return;
+        }
         const message = rollbackError(e);
         setPhase(
           token && phase.status === "ConfirmUninstall"

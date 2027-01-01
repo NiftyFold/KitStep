@@ -1,6 +1,6 @@
 use super::*;
 use sha2::{Digest, Sha256};
-use std::io::Write;
+mod transfer;
 
 const SIDE_EXTS: &[&str] = &[
     ".exe",
@@ -143,7 +143,7 @@ fn lookup(text: &str, name: &str, per_file: bool) -> Result<Option<String>> {
     Ok(found)
 }
 impl Engine<'_> {
-    async fn get(&self, a: &ManagedApp, p: &UpdatePlan, name: &str) -> Result<reqwest::Response> {
+    fn asset_url(&self, a: &ManagedApp, p: &UpdatePlan, name: &str) -> Result<reqwest::Url> {
         let mut url = self.base.clone();
         let (owner, repo) = a.repository.split_once('/').unwrap();
         ensure!(
@@ -158,14 +158,16 @@ impl Engine<'_> {
             &p.to_version,
             name,
         ]);
+        Ok(url)
+    }
+    async fn get(&self, client: &reqwest::Client, url: reqwest::Url) -> Result<reqwest::Response> {
         let _guard = self.store.1.gate.lock().await;
         let mut limit = self.store.github_limit("shared")?;
         ensure!(
             limit.retry_at.is_none_or(|until| until <= now()),
             "GitHub 暂停了下载，请稍后重试"
         );
-        let response = self
-            .client
+        let response = client
             .get(url)
             .send()
             .await
@@ -216,37 +218,8 @@ impl Engine<'_> {
         } else {
             "package.archive"
         });
-        let mut file = File::create_new(&path)?;
-        let mut response = self.get(a, p, &p.asset).await?;
-        let total_bytes = response.content_length();
-        let mut downloaded_bytes = 0;
-        // Start each rate sample before the first chunk, even without Content-Length.
-        emit(Event::Downloading {
-            downloaded_bytes,
-            total_bytes,
-        });
-
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(reqwest::Error::without_url)?
-        {
-            downloaded_bytes += chunk.len() as u64;
-            ensure!(
-                downloaded_bytes <= 2 * 1024 * 1024 * 1024,
-                "Package exceeds 2 GiB"
-            );
-            file.write_all(&chunk)?;
-
-            emit(Event::Downloading {
-                downloaded_bytes,
-                total_bytes,
-            });
-        }
-        ensure!(downloaded_bytes > 0, "Empty download");
-        file.sync_all()?;
-        drop(file);
-        emit(Event::VerifyingChecksum);
+        let url = self.asset_url(a, p, &p.asset)?;
+        let (downloaded_bytes, client) = self.transfer(a, url, root, &path, emit).await?;
         let mut hash = Sha256::new();
         let mut saved = std::fs::File::open(&path)?;
         ensure!(
@@ -270,7 +243,7 @@ impl Engine<'_> {
         let exact_prefix = format!("{asset_lower}.sha256");
         let mut matched_expected: Option<String> = None;
         for (sibling, sibling_digest) in candidates {
-            let mut manifest = self.get(a, p, sibling).await?;
+            let mut manifest = self.get(&client, self.asset_url(a, p, sibling)?).await?;
             let mut data = Vec::new();
             while let Some(chunk) = manifest
                 .chunk()

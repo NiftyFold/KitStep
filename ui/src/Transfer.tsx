@@ -1,0 +1,140 @@
+import { createContext, useContext, useState, type MouseEvent } from "react";
+import { Pause, Play, X } from "lucide-react";
+import { api, type DownloadAction, type Progress } from "./api";
+import { size } from "./state";
+import { stages } from "./zh";
+
+export const TransferContext = createContext({
+  notify: (_text: string, _warning?: boolean) => {},
+  interactive: false,
+});
+
+export function Transfer({
+  event,
+  name,
+  speed,
+  interactive,
+}: {
+  event: Progress;
+  name: string;
+  speed?: string;
+  interactive?: boolean;
+}) {
+  const settings = useContext(TransferContext);
+  const [pending, wait] = useState(false);
+  const { stage, downloaded_bytes: bytes = 0, total_bytes: total } = event;
+  const paused = stage === "Paused";
+  const downloading = stage === "Downloading";
+  const controls = paused || downloading;
+  const pct = controls && total ? Math.round((100 * bytes) / total) : null;
+  const saved = size(bytes);
+  const amount = total
+    ? saved.replace(/ (B|KB|MB)$/, (unit) =>
+        size(total).endsWith(unit) ? "" : unit,
+      ) +
+      " / " +
+      size(total)
+    : saved;
+  const detail = controls
+    ? (downloading ? (speed || "—") + " · " : "") +
+      (paused || !total ? "已下载 " : "") +
+      amount
+    : stage === "Installing"
+      ? (interactive ?? settings.interactive)
+        ? "请按照安装向导完成安装…"
+        : "正在静默安装，请稍候…"
+      : null;
+
+  const control = (action: DownloadAction) => async (e: MouseEvent) => {
+    e.stopPropagation();
+    if (pending || !event.transfer) return;
+    wait(true);
+    try {
+      const count = await api.control(event.transfer, action);
+      if (action === "pause") settings.notify("已暂停，已下载 " + size(count));
+      if (action === "cancel")
+        settings.notify(
+          "已取消 " +
+            name +
+            " 更新，并清除临时下载缓存" +
+            (count ? "（释放 " + size(count) + "）" : ""),
+        );
+    } catch (error) {
+      settings.notify(String(error), true);
+    } finally {
+      wait(false);
+    }
+  };
+
+  const toggle = paused ? "继续下载" : "暂停下载";
+  return (
+    <div className={"transfer tabular-nums" + (paused ? " paused" : "")}>
+      <div className="transfer-line">
+        <div className="transfer-info">
+          <span>
+            {stages[stage]}
+            {pct != null && " · " + (pct === 0 && bytes ? "<1" : pct) + "%"}
+          </span>
+          {detail && <div className="transfer-detail">{detail}</div>}
+          <div
+            role="progressbar"
+            aria-label={stages[stage]}
+            aria-valuenow={pct ?? undefined}
+            className="transfer-track"
+          >
+            <div
+              className={pct == null && !paused ? "shimmer" : ""}
+              style={
+                pct == null
+                  ? undefined
+                  : { width: Math.max(bytes ? 1 : 0, pct) + "%" }
+              }
+            />
+          </div>
+        </div>
+        {controls && (
+          <div className="transfer-controls">
+            <button
+              type="button"
+              title={toggle}
+              aria-label={toggle}
+              disabled={pending}
+              onClick={control(paused ? "resume" : "pause")}
+            >
+              {paused ? (
+                <Play fill="currentColor" />
+              ) : (
+                <Pause fill="currentColor" />
+              )}
+            </button>
+            <button
+              type="button"
+              title="取消更新"
+              aria-label="取消更新"
+              disabled={pending}
+              onClick={control("cancel")}
+            >
+              <X />
+            </button>
+          </div>
+        )}
+      </div>
+      {downloading && event.proxy_change && (
+        <div className="proxy-hint">
+          <span>
+            {event.proxy_change === "Enabled"
+              ? "检测到系统代理已开启，切换重连后下载速度可提升"
+              : "检测到系统代理已变化，切换重连后下载速度可提升"}
+          </span>
+          <button
+            type="button"
+            disabled={pending}
+            onClick={control("reconnect")}
+          >
+            切换重连
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -28,8 +28,9 @@ import {
   parseGitHubLink,
 } from "./githubInstall";
 import { DownloadRates } from "./speed";
-import { reason, size } from "./state";
-import { modes, stages } from "./zh";
+import { Transfer } from "./Transfer";
+import { reason } from "./state";
+import { modes } from "./zh";
 
 const INSTALL_ID = "__github_install__";
 
@@ -40,6 +41,7 @@ export function GitHubInstallPanel({
   onOpenApp,
   onUpgradeApp,
   onSwitchManual,
+  onRunning,
   disabled,
 }: {
   initialRepo?: string;
@@ -48,6 +50,7 @@ export function GitHubInstallPanel({
   onOpenApp: (appId: string) => void;
   onUpgradeApp: (appId: string) => void;
   onSwitchManual: (repo: string) => void;
+  onRunning: (running: boolean) => void;
   disabled: boolean;
 }) {
   const [url, setUrl] = useState(initialRepo);
@@ -161,6 +164,7 @@ export function GitHubInstallPanel({
     if (!isChecksumVerified(selected.checksum)) return;
     setInstalling(true);
     setInstallError("");
+    onRunning(true);
     setRate("");
     setProgress({ id: INSTALL_ID, stage: "Queued" });
 
@@ -200,23 +204,17 @@ export function GitHubInstallPanel({
       );
       onClose();
     } catch (err) {
-      setInstallError(reason(String(err)));
+      if (!String(err).includes("已取消下载")) setInstallError(reason(String(err)));
     } finally {
       clearInterval(timer);
       unlisten?.();
       setInstalling(false);
       setProgress(null);
+      onRunning(false);
     }
   };
 
   const busy = disabled || inspecting || installing;
-  const pct =
-    progress?.stage === "Downloading" && progress.total_bytes
-      ? Math.round(
-          ((progress.downloaded_bytes ?? 0) * 100) / progress.total_bytes,
-        )
-      : null;
-
   return (
     <div className="gh-install">
       <div className="gh-input-row">
@@ -575,34 +573,7 @@ export function GitHubInstallPanel({
           )}
           {installing && progress && (
             <div className="gh-progress" role="status">
-              <div className="between">
-                <span>
-                  {stages[progress.stage] ?? "正在安装"}
-                  {pct != null && ` · ${pct}%`}
-                </span>
-                {progress.stage === "Downloading" && (
-                  <small className="tabular-nums">
-                    {size(progress.downloaded_bytes ?? 0)}
-                    {progress.total_bytes
-                      ? ` / ${size(progress.total_bytes)}`
-                      : ""}
-                    {rate ? ` · ${rate}` : ""}
-                  </small>
-                )}
-              </div>
-              <div
-                role="progressbar"
-                aria-valuenow={pct ?? undefined}
-                className="mt-1.5 h-1.5 rounded-full overflow-hidden bg-slate-200/80 dark:bg-slate-700/70"
-              >
-                <div
-                  className={
-                    "h-full rounded-full bg-gradient-to-r from-blue-500 to-indigo-500 transition-all duration-300" +
-                    (pct == null ? " shimmer" : "")
-                  }
-                  style={pct == null ? undefined : { width: pct + "%" }}
-                />
-              </div>
+              <Transfer name={preview.repo_name} event={progress} speed={rate} interactive={installerMode === "Interactive"} />
             </div>
           )}
 

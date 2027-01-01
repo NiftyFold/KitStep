@@ -31,6 +31,36 @@ type Ipc<T> = std::result::Result<T, String>;
 type UpdateLock = tokio::sync::Mutex<()>;
 
 #[derive(Default)]
+struct RollbackActive(std::sync::atomic::AtomicBool);
+struct RollbackGuard<'a>(&'a RollbackActive);
+impl RollbackActive {
+    fn begin(&self) -> RollbackGuard<'_> {
+        self.0.store(true, std::sync::atomic::Ordering::Release);
+        RollbackGuard(self)
+    }
+}
+impl Drop for RollbackGuard<'_> {
+    fn drop(&mut self) {
+        self.0.0.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
+#[derive(Clone, serde::Serialize)]
+#[serde(tag = "stage")]
+enum CloseReason {
+    Download(updater::DownloadInfo),
+    Installing,
+    Rollback,
+}
+fn close_reason(active: Option<updater::DownloadInfo>, rollback: bool) -> CloseReason {
+    match active {
+        Some(info) => CloseReason::Download(info),
+        None if rollback => CloseReason::Rollback,
+        None => CloseReason::Installing,
+    }
+}
+
+#[derive(Default)]
 struct Cleanup {
     engine: std::sync::Mutex<Cleaner>,
     scanning: std::sync::atomic::AtomicBool,
@@ -246,11 +276,24 @@ command!(install_self_update(d,app:AppHandle,version:String)->(){
  app.exit(0);
  Ok(())
 });
+command!(control_download(d,app:AppHandle,transfer:String,action:updater::DownloadAction)->u64{
+    let bytes=d.store.control_download(&transfer,action).await?;
+    if action==updater::DownloadAction::Close {
+        // The job has retired its files and stopped the remaining batch. Wait
+        // for the owning command to release the update lock before exiting.
+        let lock=app.state::<UpdateLock>();
+        let _guard=lock.lock().await;
+        app.exit(0);
+    }
+    Ok(bytes)
+});
 command!(start_update(d,app:AppHandle,target:Target)->Vec<Progress>{execute(d,app,vec![target]).await});
 command!(start_batch_update(d,app:AppHandle,targets:Vec<Target>)->Vec<Progress>{execute(d,app,targets).await});
 command!(start_rollback(d,app:AppHandle,id:String,generation:String,confirmation:Option<String>)->RollbackResult{
     let lock=app.state::<UpdateLock>();
     let _guard=lock.try_lock().map_err(|_|anyhow::anyhow!("更新任务正在运行"))?;
+    let rollback=app.state::<RollbackActive>();
+    let _rollback=rollback.begin();
     let target = d.get(&id)?;
     let client = if matches!(target.mode, InstallMode::SystemInstaller | InstallMode::UserInstaller)
         && confirmation.is_none() { Some(d.github()?) } else { None };
@@ -297,6 +340,8 @@ command!(upgrade_npm_cli(d,app:AppHandle,id:String,target_version:String)->kitst
 command!(rollback_npm_cli(d,app:AppHandle,id:String,generation:String)->String{
     let lock=app.state::<UpdateLock>();
     let _guard=lock.try_lock().map_err(|_|anyhow::anyhow!("更新任务正在运行"))?;
+    let rollback=app.state::<RollbackActive>();
+    let _rollback=rollback.begin();
     let log_id=id.clone();
     d.rollback_npm(&id,&generation,&|line|{
         let _=app.emit("kitstep://npm-log",kitstep_core::npm::NpmLogEvent{id:log_id.clone(),line});
@@ -334,6 +379,8 @@ command!(bind_skill_github(d,id:String,url:String)->kitstep_core::skills::SkillV
 command!(rollback_skill(d,app:AppHandle,id:String,generation:String)->kitstep_core::skills::SkillView{
     let lock=app.state::<UpdateLock>();
     let _guard=lock.try_lock().map_err(|_|anyhow::anyhow!("更新任务正在运行"))?;
+    let rollback=app.state::<RollbackActive>();
+    let _rollback=rollback.begin();
     kitstep_core::skills::rollback_skill(&d.store,&id,&generation)
 });
 command!(export_config_file(d,path:PathBuf)->(){
@@ -379,6 +426,7 @@ fn json_file(path: &Path) -> Result<()> {
 fn main() {
     tauri::Builder::default()
         .manage(UpdateLock::default())
+        .manage(RollbackActive::default())
         .manage(Cleanup::default())
         .manage(AiJobs::default())
         .on_window_event(|window, event| {
@@ -387,7 +435,12 @@ fn main() {
             {
                 // Do not exit midway through a backup, install or rollback.
                 api.prevent_close();
-                let _ = window.emit("kitstep://busy", ());
+                let active = window.state::<Desktop>().store.current_download();
+                let rollback = window
+                    .state::<RollbackActive>()
+                    .0
+                    .load(std::sync::atomic::Ordering::Acquire);
+                let _ = window.emit("kitstep://busy", close_reason(active, rollback));
             }
         })
         .plugin(tauri_plugin_dialog::init())
@@ -474,6 +527,7 @@ fn main() {
             get_app_icon,
             check_self_update,
             install_self_update,
+            control_download,
             start_update,
             start_batch_update,
             start_rollback,
@@ -519,6 +573,22 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn close_requests_follow_the_interruptible_phase() {
+        let info = updater::DownloadInfo {
+            transfer: "test".into(),
+            name: "Demo".into(),
+            downloaded_bytes: 10,
+        };
+        for rollback in [true, false] {
+            let payload = serde_json::to_value(close_reason(Some(info.clone()), rollback)).unwrap();
+            assert_eq!(payload["stage"], "Download");
+            assert_eq!(payload["downloaded_bytes"], 10);
+        }
+        assert!(matches!(close_reason(None, true), CloseReason::Rollback));
+        assert!(matches!(close_reason(None, false), CloseReason::Installing));
+    }
+
     #[test]
     fn transfer_only_json() {
         let path = std::env::temp_dir();

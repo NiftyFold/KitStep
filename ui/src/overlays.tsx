@@ -1,3 +1,4 @@
+import { Transfer } from "./Transfer";
 import {AiDetail,eligible,release} from "./ai";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import Markdown from "react-markdown";
@@ -16,6 +17,7 @@ import {
 } from "lucide-react";
 import {
   api,
+  active,
   fields,
   type Binding,
   type Row,
@@ -231,7 +233,8 @@ export function Overlay({
     outside.forEach(acquireInert);
     root.current?.focus({ preventScroll: true });
     const handleKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !e.defaultPrevented) {
+      if (e.key === "Escape" && !e.defaultPrevented &&
+          Array.from(document.querySelectorAll(".overlay")).at(-1) === container) {
         e.preventDefault();
         e.stopPropagation();
         onCloseRef.current();
@@ -320,6 +323,7 @@ export function Editor({
   onOpenApp?: (appId: string) => void;
   onUpgradeApp?: (appId: string) => void;
 }) {
+  const [running, setRunning] = useState(false);
   const [tab, setTab] = useState<AddModalMode>(() =>
     row ? "manual" : (initialTab ?? pickInitialAddMode(initial)),
   );
@@ -358,13 +362,14 @@ export function Editor({
   return (
     <Overlay
       title={row ? "编辑软件信息" : "从 GitHub 关注或安装"}
-      onClose={onClose}
+      onClose={() => { if (!running) onClose(); }}
     >
       {!row && (
         <div className="add-mode-tabs" role="tablist" aria-label="添加方式">
           <button
             type="button"
             role="tab"
+            disabled={running}
             aria-selected={tab === "github"}
             className={"add-mode-tab" + (tab === "github" ? " active" : "")}
             onClick={() => setTab("github")}
@@ -374,6 +379,7 @@ export function Editor({
           <button
             type="button"
             role="tab"
+            disabled={running}
             aria-selected={tab === "npm"}
             className={"add-mode-tab" + (tab === "npm" ? " active" : "")}
             onClick={() => setTab("npm")}
@@ -383,6 +389,7 @@ export function Editor({
           <button
             type="button"
             role="tab"
+            disabled={running}
             aria-selected={tab === "manual"}
             className={"add-mode-tab" + (tab === "manual" ? " active" : "")}
             onClick={() => setTab("manual")}
@@ -401,6 +408,7 @@ export function Editor({
       ) : !row && tab === "github" ? (
         <GitHubInstallPanel
           initialRepo={initial?.repository}
+          onRunning={setRunning}
           onClose={onClose}
           onInstalled={onInstalled ?? (async () => {})}
           onOpenApp={onOpenApp ?? (() => {})}
@@ -547,6 +555,7 @@ export function Details({
   icon,
   checking,
   row,
+  speed,
   event,
   closing = false,
   phaseClass = "is-open",
@@ -574,6 +583,7 @@ export function Details({
 }: Common & {
   row: Row;
   event?: Progress;
+  speed?: string;
   icon: ReactNode;
   checking: boolean;
   closing?: boolean;
@@ -1018,7 +1028,8 @@ export function Details({
                 : "KitStep 核对安装包后才能安装。")}
           </p>
         )}
-        {event && (
+        {event && active(event) && <Transfer name={b.name} event={event} speed={speed} />}
+        {event && !active(event) && (
           <p
             className={
               event.stage === "PlanChanged"

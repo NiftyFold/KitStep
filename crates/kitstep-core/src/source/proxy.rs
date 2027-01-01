@@ -77,6 +77,13 @@ impl Routes {
         builder.proxy(reqwest::Proxy::custom(move |url| self.select(url)))
     }
 
+    #[cfg(windows)]
+    fn snapshot(&self, destination: &Url) -> Option<String> {
+        // Origin deliberately excludes proxy usernames, passwords and path.
+        self.select(destination)
+            .map(|url| url.origin().ascii_serialization())
+    }
+
     fn select(&self, url: &Url) -> Option<Url> {
         let host = url.host_str()?.trim_matches(['[', ']']);
         let ip = host.parse::<std::net::IpAddr>().ok();
@@ -110,7 +117,7 @@ impl Routes {
 }
 
 #[cfg(windows)]
-pub(super) fn system(builder: reqwest::ClientBuilder) -> Result<reqwest::ClientBuilder, String> {
+fn routes() -> Result<Routes, String> {
     use winreg::{RegKey, enums::HKEY_CURRENT_USER};
     let settings = RegKey::predef(HKEY_CURRENT_USER)
         .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Internet Settings")
@@ -123,10 +130,29 @@ pub(super) fn system(builder: reqwest::ClientBuilder) -> Result<reqwest::ClientB
             .unwrap_or_default()
     };
     // Environment variable names are case-insensitive on Windows.
-    let routes = Routes::parse(&read("ProxyServer"), &read("ProxyOverride"), |k| {
+    Routes::parse(&read("ProxyServer"), &read("ProxyOverride"), |k| {
         std::env::var(k).ok()
-    })?;
-    Ok(routes.apply(builder))
+    })
+}
+
+#[cfg(windows)]
+pub(super) fn system(builder: reqwest::ClientBuilder) -> Result<reqwest::ClientBuilder, String> {
+    Ok(routes()?.apply(builder))
+}
+
+#[cfg(windows)]
+pub(crate) fn snapshot(destination: &Url) -> Result<Option<String>, String> {
+    Ok(routes()?.snapshot(destination))
+}
+
+#[cfg(windows)]
+pub(crate) fn download(
+    builder: reqwest::ClientBuilder,
+    destination: &Url,
+) -> Result<(reqwest::ClientBuilder, Option<String>), String> {
+    let routes = routes()?;
+    let snapshot = routes.snapshot(destination);
+    Ok((routes.apply(builder), snapshot))
 }
 
 #[cfg(test)]

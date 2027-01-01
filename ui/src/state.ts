@@ -13,7 +13,7 @@ export const ready = (row: Row) =>
 
 export function lastEvent(row: Row, live?: Progress): Progress | undefined {
   if (row.report.status === "Missing") return;
-  if (live) return live;
+  if (live) return live.stage === "Cancelled" ? undefined : live;
   const last = row.last_failure;
   return last
     ? { id: row.binding.id, stage: last[0], reason: last[1] }

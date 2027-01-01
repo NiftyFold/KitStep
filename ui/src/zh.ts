@@ -33,6 +33,8 @@ export const stages: Record<Progress["stage"], string> = {
   PlanChanged: "请再次确认",
   Queued: "排队中",
   Downloading: "下载中",
+  Paused: "已暂停",
+  Cancelled: "已取消",
   VerifyingChecksum: "检查安装包",
   StoppingProcess: "关闭进程",
   BackingUp: "备份中",

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { JSDOM } from "jsdom";
 import { act, createElement } from "react";
 import { createServer } from "vite";
+import { emit } from "@tauri-apps/api/event";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import pkg from "../package.json" with { type: "json" };
 
@@ -47,6 +48,7 @@ async function renderApp(t, { theme = "system", desktop = true } = {}) {
     apps: [],
     quota: { remaining: null, limit: null },
     checks: [],
+    controls: [],
     token_saved: false,
     auth_kind: null,
     github_login: null,
@@ -114,6 +116,9 @@ async function renderApp(t, { theme = "system", desktop = true } = {}) {
           return structuredClone(db.apps);
         case "github_quota":
           return structuredClone(db.quota);
+        case "control_download":
+          db.controls.push(args);
+          return db.bytes;
         case "start_update":
         case "start_batch_update":
           db.checks.push(args);
@@ -1059,4 +1064,110 @@ test("Settings can restore the permanent deletion reminder across reloads", asyn
   await reload();
   await click("nav button:last-child");
   assert.equal(toggle().checked, true);
+});
+
+const demoDownload = {
+  id: "tool", stage: "Downloading", transfer: "first-job",
+  downloaded_bytes: 48200000, total_bytes: 126800000,
+};
+async function downloadApp(t) {
+  const { db, reload } = await renderApp(t);
+  db.apps = [{
+    binding: {
+      id: "tool", name: "Demo", verified: true, repository: "org/tool",
+      executable: "tool.exe", mode: "UserInstaller", preserve_patterns: [],
+    },
+    report: {
+      status: "UpdateAvailable", latest: "v2", matched_asset: "tool.exe",
+      local: { normalized: "1.0.0" }, app: { updater_hints: [] }, evidence: [],
+    },
+    check_state: "Checked", sources: [], reviewed_digest: "reviewed",
+  }];
+  db.bytes = demoDownload.downloaded_bytes;
+  await reload();
+  const update = (params = {}) =>
+    act(() => emit("kitstep://update-progress", { ...demoDownload, ...params }));
+  await update();
+  return { db, update };
+}
+
+test("download controls isolate clicks, sync drawer, pause and reconnect without extra notices", async (t) => {
+  const { db, update } = await downloadApp(t);
+  const row = () => find(".item .transfer").textContent;
+  assert.match(row(), /下载中 · 38%.*48.2 \/ 126.8 MB/);
+  assert.equal(find(".toast-stack").textContent, "");
+  await update({ downloaded_bytes: 1 });
+  assert.match(row(), /下载中 · <1%/);
+  await update({ total_bytes: null });
+  assert.ok(find('.item [role="progressbar"] .shimmer'));
+  assert.match(row(), /下载中[^%]*已下载 48.2 MB/);
+  let bubbled = false;
+  document.addEventListener("click", () => { bubbled = true; }, { once: true });
+  await click('[title="暂停下载"]');
+  assert.equal(bubbled, false);
+  assert.equal(find(".drawer"), null);
+  assert.equal(find(".item .pick").checked, false);
+  await update({ stage: "Paused" });
+  assert.match(row(), /已暂停 · 38%已下载 48.2 \/ 126.8 MB/);
+  assert.equal(find(".toast-stack").textContent, "已暂停，已下载 48.2 MB");
+  assert.equal(find(".transfer .shimmer"), null);
+  assert.doesNotMatch(document.body.textContent, /断点|续传/);
+  await click('[aria-label="查看 Demo 详情"]');
+  assert.equal(find(".drawer .transfer").textContent, row());
+  await click('.drawer [title="继续下载"]');
+  for (const [change, text] of [["Enabled", "已开启"], ["Changed", "已变化"]]) {
+    await update({ proxy_change: change });
+    assert.equal(find(".drawer .transfer").textContent, row());
+    assert.equal(find(".item .proxy-hint span").textContent,
+      "检测到系统代理" + text + "，切换重连后下载速度可提升");
+  }
+  await click(".drawer .proxy-hint button");
+  assert.deepEqual(db.controls.map((c) => c.action), ["pause", "resume", "reconnect"]);
+  assert.ok(db.controls.every((c) => c.transfer === demoDownload.transfer));
+  for (const stage of ["VerifyingChecksum", "Installing"]) {
+    await update({ stage, transfer: undefined });
+    assert.equal(find(".transfer-controls"), null);
+    assert.equal(find(".drawer .transfer").textContent, row());
+  }
+  assert.equal(row(), "安装中正在静默安装，请稍候…");
+});
+
+test("cancel clears the row and reports only bytes actually released", async (t) => {
+  const { db, update } = await downloadApp(t);
+  for (const bytes of [0, 48200000]) {
+    db.bytes = bytes;
+    await update();
+    await click('[title="取消更新"]');
+    assert.equal(db.controls.at(-1).action, "cancel");
+    await update({ stage: "Cancelled", cleaned_bytes: bytes });
+    assert.equal(find(".item .transfer"), null);
+    assert.equal(find(".item button.tint").textContent, "更新");
+    assert.equal(find(".toast-stack").textContent,
+      "已取消 Demo 更新，并清除临时下载缓存" + (bytes ? "（释放 48.2 MB）" : ""));
+    await click('[aria-label="关闭提示"]');
+  }
+});
+
+test("close confirms active and paused downloads and protects installation and rollback", async (t) => {
+  const { db, update } = await downloadApp(t);
+  const close = (stage) => act(() =>
+    emit("kitstep://busy", { ...demoDownload, name: "Demo", stage }));
+  await close("Download");
+  assert.ok(find('[aria-label="关闭 KitStep 并取消当前下载？"]'));
+  assert.equal(find(".modal .drawerbody p").textContent,
+    "当前还有未完成的下载（Demo，已下载 48.2 MB）。关闭后会取消下载并清除临时缓存，不会影响电脑里现有的软件。");
+  await click(".modal .actions button");
+  assert.equal(db.controls.length, 0);
+  await update({ stage: "Paused" });
+  await close("Download");
+  await click(".modal .actions button.primary");
+  assert.deepEqual(db.controls, [{ transfer: "first-job", action: "close" }]);
+  await close("Download");
+  await update({ stage: "Installing", transfer: undefined });
+  assert.equal(find(".modal"), null);
+  await close("Installing");
+  assert.match(find(".toast-stack").textContent, /正在安装软件，请等安装完成后再关闭 KitStep/);
+  await close("Rollback");
+  assert.match(find(".toast-stack").textContent, /正在回退软件/);
+  assert.equal(find(".modal"), null);
 });

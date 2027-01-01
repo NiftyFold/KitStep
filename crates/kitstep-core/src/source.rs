@@ -3,7 +3,7 @@ mod limits;
 mod notes;
 pub(crate) use notes::version_tag;
 #[cfg(any(windows, test))]
-mod proxy;
+pub(crate) mod proxy;
 
 use crate::storage::{ProxyMode, StateStore};
 use async_trait::async_trait;
@@ -90,6 +90,7 @@ pub enum WebAccess {
 type Flight = OnceCell<Result<Check, String>>;
 #[derive(Default)]
 pub(crate) struct Requests {
+    pub(crate) downloads: crate::updater::control::Downloads,
     pub(crate) gate: tokio::sync::Mutex<()>,
     flights: Mutex<HashMap<String, Weak<Flight>>>,
 }

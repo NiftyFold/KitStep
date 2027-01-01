@@ -38,6 +38,7 @@ import {
   type Binding,
   type Bootstrap,
   type Candidate,
+  type CloseReason,
   type Progress,
   type Row,
   type Quota,
@@ -53,6 +54,7 @@ import {
   held,
   totals,
   scanSummary,
+  size,
   checkSummary,
   ready,
   matches,
@@ -93,6 +95,7 @@ import {
   needsPackage,
   waitText,
 } from "./checks";
+import { Transfer, TransferContext } from "./Transfer";
 import { DownloadRates } from "./speed";
 
 const empty: Bootstrap = {
@@ -239,39 +242,9 @@ export function Status({
       </span>
     );
   }
-  const pct =
-    event.stage === "Downloading" && event.total_bytes
-      ? Math.round(((event.downloaded_bytes ?? 0) * 100) / event.total_bytes)
-      : null;
-  return (
-    <div className={"stage " + color}>
-      <span className="tabular-nums">
-        {event.stage === "Installing" && row.binding.mode.endsWith("Installer")
-          ? "正在运行安装程序…"
-          : stages[event.stage]}
-        {pct != null && " · " + pct + "%"}
-        {event.stage === "Downloading" && (
-          <span className="speed">{speed ?? "—"}</span>
-        )}
-      </span>
-      {active(event) && (
-        <div
-          role="progressbar"
-          aria-label={stages[event.stage]}
-          aria-valuenow={pct ?? undefined}
-          className="mt-1 h-1.5 rounded-full overflow-hidden bg-slate-200/80 dark:bg-slate-700/70"
-        >
-          <div
-            className={
-              "h-full rounded-full bg-gradient-to-r from-blue-500 to-indigo-500 transition-all duration-300" +
-              (pct == null ? " shimmer" : "")
-            }
-            style={pct == null ? undefined : { width: pct + "%" }}
-          />
-        </div>
-      )}
-    </div>
-  );
+  if (active(event))
+    return <Transfer name={row.binding.name} event={event} speed={speed} />;
+  return <div className={"stage " + color}>{stages[event.stage]}</div>;
 }
 function Tile({ name, src }: { name: string; src?: string | null }) {
   if (src) return <img className="tile" src={src} alt="" />;
@@ -373,6 +346,9 @@ export function App() {
     );
     return () => clearInterval(timer);
   }, [downloading, meter]);
+  const [closeDownload, confirmClose] =
+    useState<Extract<CloseReason, { stage: "Download" }>>();
+  const [exiting, exit] = useState(false);
   const [drawer, select] = useState(""),
     [edit, modal] = useState<Edit>(),
     [skills, setSkills] = useState<SkillView[]>([]),
@@ -461,13 +437,28 @@ export function App() {
       load(true);
       void refreshSkills();
     });
-    const closing = listen("kitstep://busy", () => {
+    const closing = listen<CloseReason>("kitstep://busy", ({ payload }) => {
+      if (payload.stage === "Download") {
+        confirmClose(payload);
+        return;
+      }
+      confirmClose(undefined);
       warn(false);
-      say("正在更新，请等待任务完成再关闭 KitStep");
+      say(payload.stage === "Rollback"
+        ? "正在回退软件，请等回退完成后再关闭 KitStep"
+        : "正在安装软件，请等安装完成后再关闭 KitStep");
     });
+    const syncClose = ({ payload: p }: { payload: Progress }) =>
+      confirmClose((info) => {
+        if (!info || p.transfer !== info.transfer) return undefined;
+        return { ...info, downloaded_bytes: p.downloaded_bytes ?? info.downloaded_bytes };
+      });
+    const auxiliary = ["kitstep://install-progress", "kitstep://rollback-progress"]
+      .map((event) => listen<Progress>(event, syncClose));
     const unsubscribe = listen<Progress>(
       "kitstep://update-progress",
       ({ payload: p }) => {
+        syncClose({ payload: p });
         meter.observe(p, performance.now());
         progress((old) => ({ ...old, [p.id]: p }));
       },
@@ -477,6 +468,7 @@ export function App() {
       return () => {};
     });
     return () => {
+      for (const listener of auxiliary) void listener.then((stop) => stop());
       void closing.then((stop) => stop());
       void unsubscribe.then((stop) => stop());
     };
@@ -785,12 +777,14 @@ export function App() {
       try {
         const results = await api.start(targets);
         apply(results);
+        const finished = results.filter((item) => item.stage !== "Cancelled");
+        if (!finished.length) return;
         say(
           summary(
-            results,
+            finished,
             items.length === 1 ? items[0].binding.name : undefined,
           ),
-          results.some((e) => e.stage !== "Completed" || !!e.warning),
+          finished.some((e) => e.stage !== "Completed" || !!e.warning),
         );
       } catch (e) {
         const failures = targets.map(({ id }): Progress => ({
@@ -831,7 +825,9 @@ export function App() {
     return id ? "已保存 " + b.name + " 的设置" : "已添加 " + b.name;
   };
   return (
-    <AiContext.Provider value={ai}><div className="shell">
+    <AiContext.Provider value={ai}>
+    <TransferContext.Provider value={{notify: say, interactive: data.settings.installer_mode === "Interactive"}}>
+    <div className="shell">
       <AiProgress/>
       <aside>
         <div className="brand">
@@ -1600,6 +1596,7 @@ export function App() {
           }
           key={appDrawerState.item.binding.id}
           row={appDrawerState.item}
+          speed={rates[appDrawerState.item.binding.id]}
           event={lastEvent(
             appDrawerState.item,
             events[appDrawerState.item.binding.id],
@@ -1810,6 +1807,28 @@ export function App() {
           </div>
         </Overlay>
       )}
+      {closeDownload && (
+        <Overlay title="关闭 KitStep 并取消当前下载？"
+          onClose={() => { if (!exiting) confirmClose(undefined); }}>
+          <div className="drawerbody">
+            <p>当前还有未完成的下载（{closeDownload.name}，已下载 {size(closeDownload.downloaded_bytes)}）。关闭后会取消下载并清除临时缓存，不会影响电脑里现有的软件。</p>
+            <div className="actions justify-end mt-5">
+              <button disabled={exiting} onClick={() => confirmClose(undefined)}>继续等待</button>
+              <button className="primary" disabled={exiting} onClick={async () => {
+                exit(true);
+                try {
+                  await api.control(closeDownload.transfer, "close");
+                } catch (error) {
+                  say(String(error), true);
+                } finally {
+                  confirmClose(undefined);
+                  exit(false);
+                }
+              }}>取消并关闭</button>
+            </div>
+          </div>
+        </Overlay>
+      )}
       <div className="toast-stack">
         {toasts.map((item) => (
           <ToastItem
@@ -1823,6 +1842,6 @@ export function App() {
           />
         ))}
       </div>
-    </div></AiContext.Provider>
+    </div></TransferContext.Provider></AiContext.Provider>
   );
 }

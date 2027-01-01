@@ -11,8 +11,10 @@ const app = source("main.tsx");
 test("active stages use a custom bar with an animated unknown size", () => {
   for (const file of readdirSync(root).filter((file) => file.endsWith(".tsx")))
     assert.doesNotMatch(source(file), /<progress\b/);
-  assert.match(app, /role="progressbar"/);
-  assert.match(app, /pct == null \? " shimmer"/);
+  assert.match(app, /<Transfer /);
+  const transfer = source("Transfer.tsx");
+  assert.match(transfer, /role="progressbar"/);
+  assert.match(transfer, /pct == null && !paused \? "shimmer"/);
   assert.match(source("style.css"), /@keyframes shimmer/);
 });
 

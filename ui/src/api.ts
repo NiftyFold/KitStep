@@ -362,12 +362,20 @@ type Target = {
   reviewed_digest: string | null;
   reviewed_manifest: [string, string | null] | null;
 };
+export type DownloadAction = "pause" | "resume" | "cancel" | "reconnect" | "close";
+export type CloseReason =
+  | { stage: "Download"; transfer: string; name: string; downloaded_bytes: number }
+  | { stage: "Installing" | "Rollback" };
 export type Progress = {
+  transfer?: string;
+  proxy_change?: "Enabled" | "Changed";
   id: string;
   stage:
     | "PlanChanged"
     | "Queued"
     | "Downloading"
+    | "Paused"
+    | "Cancelled"
     | "VerifyingChecksum"
     | "StoppingProcess"
     | "BackingUp"
@@ -391,7 +399,7 @@ export type Progress = {
 };
 export const active = (e?: Progress) =>
   !!e &&
-  !["PlanChanged", "Failed", "RolledBack", "Completed"].includes(e.stage);
+  !["Cancelled", "PlanChanged", "Failed", "RolledBack", "Completed"].includes(e.stage);
 export function fields(row: Row): Binding {
   const b = row.binding;
   return {
@@ -416,6 +424,8 @@ export type SelfUpdate = {
   checksum_url: string | null;
 };
 export const api = {
+  control: (transfer: string, action: DownloadAction) =>
+    invoke<number>("control_download", { transfer, action }),
   windowTheme: async (theme: "light" | "dark", system: boolean) => {
     if (!isTauri()) return;
     // Native decoration is best-effort, even if a window is closing.

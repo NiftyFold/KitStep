@@ -1,5 +1,7 @@
 pub mod cache;
 pub use cache::sweep;
+pub(crate) mod control;
+pub use control::{DownloadAction, DownloadInfo};
 pub(crate) mod download;
 pub(crate) mod files;
 mod installer;
@@ -29,7 +31,18 @@ use uuid::Uuid;
 #[serde(tag = "stage")]
 pub enum UpdateProgressEvent {
     Queued,
+    Cancelled {
+        cleaned_bytes: u64,
+    },
+    Paused {
+        transfer: String,
+        downloaded_bytes: u64,
+        total_bytes: Option<u64>,
+    },
     Downloading {
+        transfer: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        proxy_change: Option<ProxyChange>,
         downloaded_bytes: u64,
         total_bytes: Option<u64>,
     },
@@ -61,6 +74,12 @@ pub enum UpdateProgressEvent {
         reason: String,
     },
 }
+#[derive(Debug, Serialize, Clone, Copy, PartialEq, Eq)]
+pub enum ProxyChange {
+    Enabled,
+    Changed,
+}
+
 use UpdateProgressEvent as Event;
 pub type Progress<'a> = dyn Fn(Event) + Send + Sync + 'a;
 
@@ -71,6 +90,8 @@ pub enum ChecksumStatus {
 }
 #[derive(Debug, thiserror::Error)]
 pub enum UpdateError {
+    #[error("已取消下载")]
+    Cancelled(u64),
     #[error("ChecksumMismatch: expected {expected}, actual {actual}，请手动核对发布页")]
     ChecksumMismatch { expected: String, actual: String },
     #[error("ProcessInUse: close {app} (PIDs {pids:?}) and retry")]
@@ -208,13 +229,8 @@ pub struct Engine<'a> {
     pub relaunch: bool,
 }
 impl<'a> Engine<'a> {
-    pub fn new(
-        paths: &'a AppPaths,
-        store: &'a StateStore,
-        launcher: &'a dyn InstallerLauncher,
-    ) -> Result<Self> {
-        let client = with_proxy(reqwest::Client::builder(), &store.settings()?.proxy)
-            .map_err(anyhow::Error::msg)?
+    fn download_client(builder: reqwest::ClientBuilder) -> Result<reqwest::Client> {
+        Ok(builder
             .https_only(true)
             .referer(false)
             .redirect(reqwest::redirect::Policy::custom(|attempt| {
@@ -239,9 +255,19 @@ impl<'a> Engine<'a> {
                 }
             }))
             .connect_timeout(Duration::from_secs(15))
-            .timeout(Duration::from_secs(600))
+            .read_timeout(Duration::from_secs(30))
             .user_agent(concat!("KitStep/", env!("CARGO_PKG_VERSION")))
-            .build()?;
+            .build()?)
+    }
+    pub fn new(
+        paths: &'a AppPaths,
+        store: &'a StateStore,
+        launcher: &'a dyn InstallerLauncher,
+    ) -> Result<Self> {
+        let client = Self::download_client(
+            with_proxy(reqwest::Client::builder(), &store.settings()?.proxy)
+                .map_err(anyhow::Error::msg)?,
+        )?;
         Ok(Self {
             paths,
             store,
@@ -259,7 +285,7 @@ impl<'a> Engine<'a> {
         self.client = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(10))
+            .read_timeout(Duration::from_secs(10))
             .build()?;
         Ok(self)
     }
@@ -314,6 +340,15 @@ impl<'a> Engine<'a> {
             Ok::<_, anyhow::Error>(status)
         }
         .await;
+        if let Err(e) = &result
+            && let Some(UpdateError::Cancelled(cleaned_bytes)) = e.downcast_ref::<UpdateError>()
+        {
+            cache::finish(&job)?;
+            emit(Event::Cancelled {
+                cleaned_bytes: *cleaned_bytes,
+            });
+            return result;
+        }
         emit(Event::CleaningUp);
         let cleanup = cache::finish(&job);
         h.finished_at = now();
