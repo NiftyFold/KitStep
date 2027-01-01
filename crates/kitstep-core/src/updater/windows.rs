@@ -71,6 +71,17 @@ fn normalized(path: &Path) -> String {
         .to_lowercase()
 }
 
+pub(super) fn executable_running(exe: &Path) -> Result<bool> {
+    let target = fs::canonicalize(exe)?;
+    let name = target.file_name().context("未找到程序文件名")?;
+    let images = matching_images(Some(name))?;
+    let target = normalized(&target);
+    Ok(images.into_iter().any(|(_, path)| {
+        normalized(&path) == target
+            || fs::canonicalize(path).is_ok_and(|image| normalized(&image) == target)
+    }))
+}
+
 fn running(root: &Path) -> Result<Vec<u32>> {
     let root = normalized(&fs::canonicalize(root)?);
     let mut pids = vec![];
@@ -85,6 +96,10 @@ fn running(root: &Path) -> Result<Vec<u32>> {
 }
 
 pub(crate) fn process_images() -> Result<Vec<(u32, PathBuf)>> {
+    matching_images(None)
+}
+
+fn matching_images(name: Option<&OsStr>) -> Result<Vec<(u32, PathBuf)>> {
     let mut images = vec![];
     let mut buf = vec![0u16; 32768];
     // All buffers are owned for the duration of the enumeration. Skip inaccessible
@@ -98,7 +113,17 @@ pub(crate) fn process_images() -> Result<Vec<(u32, PathBuf)>> {
         let mut ok = Process32FirstW(snapshot.as_raw_handle(), &mut entry);
         while ok != 0 {
             let pid = entry.th32ProcessID;
-            if let Ok(handle) = owned(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid)) {
+            let matches = name.is_none_or(|name| {
+                let len = entry
+                    .szExeFile
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(entry.szExeFile.len());
+                OsString::from_wide(&entry.szExeFile[..len]).eq_ignore_ascii_case(name)
+            });
+            if matches
+                && let Ok(handle) = owned(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid))
+            {
                 let mut len = buf.len() as u32;
                 if QueryFullProcessImageNameW(handle.as_raw_handle(), 0, buf.as_mut_ptr(), &mut len)
                     != 0

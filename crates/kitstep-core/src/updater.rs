@@ -76,6 +76,7 @@ pub enum UpdateProgressEvent {
 }
 #[derive(Debug, Serialize, Clone, Copy, PartialEq, Eq)]
 pub enum ProxyChange {
+    SlowDirect,
     Enabled,
     Changed,
 }
@@ -323,6 +324,7 @@ impl<'a> Engine<'a> {
             .tempdir_in(&root)?
             .keep();
         let result = async {
+            installer::check_running(a, settings.installer_mode)?;
             let (package, status) = self.download(a, &p, &job, emit).await?;
             h.checksum_status = match &status {
                 ChecksumStatus::Verified(hash) => format!("Verified({hash})"),

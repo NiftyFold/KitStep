@@ -19,6 +19,53 @@ use std::{
 };
 use uuid::Uuid;
 
+fn transient_failure(message: &str) -> bool {
+    let error = message.to_ascii_lowercase();
+    if [
+        "checksum",
+        "sha-256",
+        "signature",
+        "certificate",
+        "证书",
+        "签名",
+        "校验失败",
+        "手动核对发布页",
+    ]
+    .iter()
+    .any(|s| error.contains(s))
+    {
+        return false;
+    }
+    // Older installations only stored the raw initialization exit code.
+    if error == "installer exited with code 1" || error.starts_with("静默安装未成功（退出码 1）")
+    {
+        return true;
+    }
+    [
+        "error sending request",
+        "error decoding response body",
+        "body error",
+        "timed out",
+        "timeout",
+        "connection refused",
+        "connection reset",
+        "connection closed",
+        "connection aborted",
+        "dns error",
+        "网络连接失败",
+        "连接中断",
+        "连接超时",
+        "下载超时",
+        "下载的安装包不完整",
+        "下载失败",
+        "http status 5",
+        "github 暂停了下载",
+        "正在运行，请从任务栏托盘退出",
+    ]
+    .iter()
+    .any(|s| error.contains(s))
+}
+
 #[derive(Debug, Clone)]
 pub struct AppPaths {
     pub database: PathBuf,
@@ -864,7 +911,13 @@ impl StateStore {
         let last: Option<(String,String)> = self.db().query_row(
             "SELECT outcome,coalesce(message,'') FROM update_history WHERE app_id=? ORDER BY id DESC LIMIT 1",
             [id], |r| Ok((r.get(0)?,r.get(1)?))).optional()?;
-        Ok(last.filter(|(stage, _)| matches!(stage.as_str(), "Failed" | "RolledBack")))
+        // Live failures arrive via progress events. Do not resurrect a stale
+        // transport error (or an earlier failure beneath it) on list/check.
+        Ok(last.filter(|(stage, message)| match stage.as_str() {
+            "RolledBack" => true,
+            "Failed" => !transient_failure(message),
+            _ => false,
+        }))
     }
     pub fn history(&self) -> Result<Vec<History>> {
         let c = self.db();

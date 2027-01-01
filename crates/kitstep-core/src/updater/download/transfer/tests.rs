@@ -21,6 +21,9 @@ enum Behavior {
     Denied,
     Limited,
     Stall,
+    BadGateway,
+    StallOnce,
+    DropRange,
 }
 
 struct Server {
@@ -69,9 +72,16 @@ fn serve(
         Behavior::Changed if range.is_some() => "\"b\"",
         _ => "\"a\"",
     };
-    let mut code = "200 OK";
+    let mut code = if kind == Behavior::BadGateway {
+        "502 Bad Gateway"
+    } else {
+        "200 OK"
+    };
     let mut body = data;
     if let Some(range) = range {
+        if kind == Behavior::DropRange {
+            return Ok(());
+        }
         let (a, b) = range.split_once('-').unwrap();
         let (a, b) = (a.parse::<usize>().unwrap(), b.parse::<usize>().unwrap());
         if n >= 32 * MIB as usize && kind == Behavior::Normal {
@@ -101,7 +111,9 @@ fn serve(
         "HTTP/1.1 {code}\r\nConnection: close\r\nETag: {tag}\r\n{headers}Content-Length: {}\r\n\r\n",
         body.len()
     )?;
-    if kind == Behavior::Stall && (range.is_some() || n < 8 * MIB as usize) {
+    if (kind == Behavior::Stall && (range.is_some() || n < 8 * MIB as usize))
+        || (kind == Behavior::StallOnce && arrived.fetch_add(1, Ordering::SeqCst) == 0)
+    {
         socket.write_all(&body[..4096])?;
         let _ = socket.read(&mut [0]);
     } else {
@@ -356,23 +368,214 @@ async fn cancel_interrupts_stalled_body_and_deletes_only_current_files() -> Resu
 }
 
 #[test]
-fn route_changes_require_sustained_slow_progress() {
+fn direct_hint_requires_eight_slow_seconds_and_fast_downloads_never_probe() {
     let mut rate = SlowRoute::default();
-    let second = Duration::from_secs(1);
-    let proxy = || Some("http://proxy.invalid".to_owned());
+    let tick = Duration::from_secs(2);
     for _ in 0..3 {
-        assert_eq!(rate.sample(0, second, &None, || panic!()), None);
+        assert_eq!(
+            rate.sample(0, tick, &None, || Ok(None)),
+            Decision::Hint(None)
+        );
     }
     assert_eq!(
-        rate.sample(1, second, &None, proxy),
-        Some(ProxyChange::Enabled)
+        rate.sample(0, tick, &None, || Ok(None)),
+        Decision::Hint(Some(ProxyChange::SlowDirect))
     );
-    assert_eq!(rate.sample(2, second, &proxy(), proxy), None);
     assert_eq!(
-        rate.sample(3, second, &Some("old".to_owned()), proxy),
-        Some(ProxyChange::Changed)
+        rate.sample(200_000, tick, &None, || Ok(None)),
+        Decision::Hint(None)
     );
-    assert_eq!(rate.sample(MIB, second, &None, || panic!()), None);
+    assert_eq!(
+        rate.sample(1_224_000, tick, &None, || panic!()),
+        Decision::Hint(None)
+    );
+    let a = Some("http://a.invalid".to_owned());
+    let b = Some("http://b.invalid".to_owned());
+    assert_eq!(
+        rate.sample(1_224_000, tick, &None, || Ok(a.clone())),
+        Decision::Switch(a.clone())
+    );
+    rate.reset(0);
+    assert_eq!(
+        rate.sample(0, tick, &None, || Ok(a.clone())),
+        Decision::Hint(Some(ProxyChange::Enabled))
+    );
+    assert_eq!(
+        rate.sample(0, tick, &a, || Ok(b.clone())),
+        Decision::Switch(b.clone())
+    );
+    assert_eq!(
+        rate.sample(0, tick, &a, || Ok(b.clone())),
+        Decision::Hint(Some(ProxyChange::Changed))
+    );
+}
+
+struct TestRoutes<'a> {
+    engine: &'a Engine<'a>,
+    proxy: String,
+    attempts: AtomicUsize,
+    manual: Option<String>,
+}
+impl Routes for TestRoutes<'_> {
+    fn snapshot(&self, _: &Url) -> Result<Route> {
+        Ok(Some(self.proxy.clone()))
+    }
+    fn connection(&self, url: &Url, mode: &ProxyMode) -> Result<Connection> {
+        assert_eq!(mode, &ProxyMode::System);
+        let attempt = self.attempts.fetch_add(1, Ordering::SeqCst);
+        if attempt == 0 {
+            return self.engine.connection(url, &ProxyMode::Direct);
+        }
+        let route = if attempt > 1 {
+            self.manual.as_ref().unwrap()
+        } else {
+            &self.proxy
+        };
+        let (client, _) = self
+            .engine
+            .connection(url, &ProxyMode::Custom(route.clone()))?;
+        Ok((client, Some(route.clone())))
+    }
+}
+
+#[tokio::test]
+async fn automatic_switch_continues_stalled_parts_once() -> Result<()> {
+    let f = Fixture::new(8 * MIB as usize)?;
+    let source = f.server(Behavior::Stall)?;
+    let proxy = f.server(Behavior::Normal)?;
+    let engine = f.engine(&source)?;
+    let routes = TestRoutes {
+        engine: &engine,
+        proxy: format!("http://{}", proxy.addr),
+        manual: None,
+        attempts: AtomicUsize::new(0),
+    };
+    let path = f.dir.path().join("result");
+    let events = Mutex::new(vec![]);
+    engine
+        .transfer_via(
+            &f.app,
+            engine.asset_url(&f.app, &f.plan, &f.plan.asset)?,
+            f.dir.path(),
+            &path,
+            &|e| events.lock().unwrap().push(e),
+            &routes,
+        )
+        .await?;
+    assert_eq!(fs::read(path)?, *f.data);
+    assert_eq!(routes.attempts.load(Ordering::SeqCst), 2);
+    let requests = proxy.requests.lock().unwrap();
+    for offset in [4096, 4 * MIB + 4096] {
+        assert!(requests.iter().any(
+            |r| r.contains(&format!("range: bytes={offset}-")) && r.contains("if-range: \"a\"")
+        ));
+    }
+    assert!(!events.lock().unwrap().iter().any(|e| matches!(
+        e,
+        Event::Downloading {
+            proxy_change: Some(_),
+            ..
+        } | Event::Paused { .. }
+    )));
+    Ok(())
+}
+
+#[tokio::test]
+async fn disconnected_proxy_range_resumes_on_previous_client() -> Result<()> {
+    let f = Fixture::new(65536)?;
+    let source = f.server(Behavior::StallOnce)?;
+    let proxy = f.server(Behavior::DropRange)?;
+    let engine = f.engine(&source)?;
+    let routes = TestRoutes {
+        engine: &engine,
+        proxy: format!("http://{}", proxy.addr),
+        attempts: AtomicUsize::new(0),
+        manual: None,
+    };
+    let path = f.dir.path().join("result");
+    engine
+        .transfer_via(
+            &f.app,
+            engine.asset_url(&f.app, &f.plan, &f.plan.asset)?,
+            f.dir.path(),
+            &path,
+            &|_| {},
+            &routes,
+        )
+        .await?;
+    assert_eq!(fs::read(path)?, *f.data);
+    for server in [&source, &proxy] {
+        assert!(
+            server
+                .requests
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|r| r.contains("range: bytes=4096-"))
+        );
+    }
+    assert_eq!(routes.attempts.load(Ordering::SeqCst), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn failed_proxy_keeps_original_stream_and_manual_reconnect() -> Result<()> {
+    let f = Fixture::new(65536)?;
+    let source = f.server(Behavior::Stall)?;
+    let proxy = f.server(Behavior::Normal)?;
+    let engine = f.engine(&source)?;
+    let unavailable = f.server(Behavior::BadGateway)?;
+    let routes = TestRoutes {
+        engine: &engine,
+        proxy: format!("http://{}", unavailable.addr),
+        manual: Some(format!("http://{}", proxy.addr)),
+        attempts: AtomicUsize::new(0),
+    };
+    let path = f.dir.path().join("result");
+    let hint = tokio::sync::Notify::new();
+    let emit = |e| {
+        if let Event::Downloading {
+            proxy_change: Some(ProxyChange::Enabled),
+            downloaded_bytes,
+            ..
+        } = e
+        {
+            assert_eq!(downloaded_bytes, 4096);
+            hint.notify_one();
+        }
+    };
+    let task = engine.transfer_via(
+        &f.app,
+        engine.asset_url(&f.app, &f.plan, &f.plan.asset)?,
+        f.dir.path(),
+        &path,
+        &emit,
+        &routes,
+    );
+    let reconnect = async {
+        let token = f.started().await?;
+        tokio::time::timeout(Duration::from_secs(8), hint.notified()).await?;
+        assert_eq!(routes.attempts.load(Ordering::SeqCst), 2);
+        assert_eq!(source.requests.lock().unwrap().len(), 1);
+        assert_eq!(unavailable.requests.lock().unwrap().len(), 1);
+        let saved = f
+            .store
+            .control_download(&token, DownloadAction::Reconnect)
+            .await?;
+        assert_eq!(saved, 4096);
+        Ok::<_, anyhow::Error>(())
+    };
+    let (_, ()) = tokio::try_join!(task, reconnect)?;
+    assert_eq!(fs::read(path)?, *f.data);
+    assert!(
+        proxy
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.contains("range: bytes=4096-"))
+    );
+    Ok(())
 }
 
 #[tokio::test]

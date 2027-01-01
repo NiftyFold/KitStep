@@ -304,14 +304,14 @@ header .ai-button,
   border-radius: 20px;
 }
 @media (min-width: 821px) {
-  .list:has(.gridrow .ai-button) .gridrow {
+  .list:has(.gridrow .ai-button) .gridrow:not(.transferring) {
     grid-template-columns:
       16px minmax(0, 1.2fr) minmax(110px, 1fr) minmax(105px, 0.8fr)
       272px;
   }
 }
 @media (min-width: 821px) and (max-width: 1100px) {
-  .list:has(.gridrow .ai-button) .gridrow {
+  .list:has(.gridrow .ai-button) .gridrow:not(.transferring) {
     grid-template-columns:
       16px minmax(0, 1.2fr) minmax(95px, 1fr) minmax(95px, 0.8fr)
       234px;

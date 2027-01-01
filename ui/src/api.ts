@@ -368,7 +368,7 @@ export type CloseReason =
   | { stage: "Installing" | "Rollback" };
 export type Progress = {
   transfer?: string;
-  proxy_change?: "Enabled" | "Changed";
+  proxy_change?: "SlowDirect" | "Enabled" | "Changed";
   id: string;
   stage:
     | "PlanChanged"

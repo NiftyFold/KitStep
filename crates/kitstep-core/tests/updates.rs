@@ -529,6 +529,7 @@ async fn installer_scope_exit_and_cleanup() -> Result<()> {
     for mode in [UserInstaller, SystemInstaller] {
         for (code, marker, flavor) in [
             (0, "Inno Setup", InstallerFlavor::Inno),
+            (1, "Inno Setup", InstallerFlavor::Inno),
             (7, "Nullsoft", InstallerFlavor::Nsis),
             (0, "vendor", InstallerFlavor::Standard),
         ] {
@@ -554,7 +555,10 @@ async fn installer_scope_exit_and_cleanup() -> Result<()> {
                 assert_eq!(h.outcome, Outcome::Succeeded);
                 assert!(h.message.contains(&format!("{flavor:?}")));
             } else {
-                assert!(result.unwrap_err().to_string().contains("code 7"));
+                let message = result.unwrap_err().to_string();
+                assert!(message.contains(&format!("退出码 {code}")));
+                assert!(message.contains("托盘") && message.contains("弹出向导"));
+                assert!(h.message.contains(&message));
                 assert_eq!(h.outcome, Outcome::Failed);
             }
         }

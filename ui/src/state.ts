@@ -91,10 +91,11 @@ export function reason(text: string) {
   if (/ProcessInUse/.test(text)) return "软件仍在运行，请关闭后重试";
   if (/os error 1223/.test(text)) return "已取消管理员授权";
   if (/Installer exited with code/.test(text))
-    return text.replace("Installer exited with code", "安装程序退出，错误代码");
+    return text.replace("Installer exited with code", "安装未完成，退出码") +
+      "。请退出软件后重试，或将安装方式改为「弹出向导」";
   if (/GitHub rate limit|GitHub 429/i.test(text))
     return "GitHub 请求次数已用完，请稍后重试或在设置中添加令牌";
-  if (/error sending request|timed out|connection refused/i.test(text))
+  if (/error sending request|error decoding response body|timed out|timeout|connection (refused|aborted|reset|closed)|dns error/i.test(text))
     return "网络连接失败，请检查网络与代理设置";
   if (/Expected .*found /.test(text)) return "安装后的软件版本与预期不符";
   if (/missing executable|missing installation|missing target/i.test(text))

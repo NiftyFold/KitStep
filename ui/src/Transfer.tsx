@@ -7,6 +7,9 @@ import { stages } from "./zh";
 export const TransferContext = createContext({
   notify: (_text: string, _warning?: boolean) => {},
   interactive: false,
+  dismissed: "",
+  dismiss: (_transfer: string) => {},
+  networkSettings: () => {},
 });
 
 export function Transfer({
@@ -14,11 +17,13 @@ export function Transfer({
   name,
   speed,
   interactive,
+  canNavigate = false,
 }: {
   event: Progress;
   name: string;
   speed?: string;
   interactive?: boolean;
+  canNavigate?: boolean;
 }) {
   const settings = useContext(TransferContext);
   const [pending, wait] = useState(false);
@@ -119,7 +124,23 @@ export function Transfer({
           </div>
         )}
       </div>
-      {downloading && event.proxy_change && (
+      {downloading && event.proxy_change === "SlowDirect" && event.transfer &&
+        settings.dismissed !== event.transfer && (
+          <div className="proxy-hint slow-direct">
+            <span>当前从 GitHub 下载较慢，如你本机有网络代理，开启后将自动加速</span>
+            {canNavigate && (
+              <button type="button" onClick={(e) => {
+                e.stopPropagation();
+                settings.networkSettings();
+              }}>网络设置</button>
+            )}
+            <button type="button" aria-label="关闭下载提醒" onClick={(e) => {
+              e.stopPropagation();
+              settings.dismiss(event.transfer!);
+            }}><X size={14} /></button>
+          </div>
+        )}
+      {downloading && event.proxy_change && event.proxy_change !== "SlowDirect" && (
         <div className="proxy-hint">
           <span>
             {event.proxy_change === "Enabled"

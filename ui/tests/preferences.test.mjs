@@ -158,7 +158,7 @@ async function renderApp(t, { theme = "system", desktop = true } = {}) {
         case "get_app_detail":
           return {
             row: db.apps.find((r) => r.binding.id === args.id),
-            history: [],
+            history: db.history ?? [],
             rollback: null,
           };
         case "get_download_cache_status":
@@ -1088,8 +1088,75 @@ async function downloadApp(t) {
   const update = (params = {}) =>
     act(() => emit("kitstep://update-progress", { ...demoDownload, ...params }));
   await update();
-  return { db, update };
+  return { db, update, reload };
 }
+
+test("slow direct hint is shared, dismissible per transfer, and opens network settings", async (t) => {
+  const { update } = await downloadApp(t);
+  const slow = { proxy_change: "SlowDirect" };
+  await update(slow);
+  assert.equal(find(".item .slow-direct span").textContent,
+    "当前从 GitHub 下载较慢，如你本机有网络代理，开启后将自动加速");
+  await click('[aria-label="查看 Demo 详情"]');
+  assert.equal(document.querySelectorAll(".slow-direct").length, 2);
+  await update();
+  assert.equal(find(".slow-direct"), null);
+  await update(slow);
+  await click('.drawer [aria-label="关闭下载提醒"]');
+  await update({ stage: "Paused" });
+  await update(slow);
+  assert.equal(find(".slow-direct"), null);
+  await update({ ...slow, transfer: "second-job" });
+  assert.equal(find(".drawer .slow-direct button").textContent, "网络设置");
+  let scroll;
+  globalThis.requestAnimationFrame = (fn) => { scroll = fn; };
+  t.after(() => { delete globalThis.requestAnimationFrame; });
+  await click(".drawer .slow-direct button");
+  assert.ok(find("#proxy"));
+  let centered = false;
+  find("#proxy").scrollIntoView = ({ block }) => { centered = block === "center"; };
+  scroll();
+  assert.ok(centered);
+  assert.equal(document.activeElement, find("#proxy"));
+  assert.equal(find(".toast-stack").textContent, "");
+});
+
+test("transfer layout uses the action space throughout the job", async (t) => {
+  const { update } = await downloadApp(t);
+  for (const stage of ["Downloading", "Paused", "Installing", "VerifyingInstall"]) {
+    await update({ stage });
+    assert.ok(find(".item .gridrow.transferring > .transfer .transfer-track"));
+    assert.equal(!!find(".transfer-controls"), ["Downloading", "Paused"].includes(stage));
+  }
+  await update({ stage: "Completed" });
+  assert.equal(find(".gridrow.transferring"), null);
+});
+
+test("network errors are dismissible until check or reload, with details retained in history", async (t) => {
+  const { db, update, reload } = await downloadApp(t);
+  const reason = "error decoding response body: request or response body error: operation timed out";
+  db.history = [{ outcome: "Failed", message: reason, finished_at: 100,
+    asset_name: "tool.exe", checksum_status: "Pending", to_version: "v2" }];
+  await update({ stage: "Failed", reason });
+  assert.match(find(".row-reason").textContent, /网络连接失败/);
+  assert.equal(find(".item button.tint").textContent, "重试");
+  await click('[aria-label="收起错误提示"]');
+  assert.equal(find(".row-reason"), null);
+  assert.equal(find(".drawer"), null);
+  await act(async () => [...document.querySelectorAll("header button")]
+    .find((b) => b.textContent === "检查更新").click());
+  assert.equal(find(".item button.tint").textContent, "更新");
+  await update({ stage: "Failed", reason: "ChecksumMismatch" });
+  assert.match(find(".row-reason").textContent, /SHA-256/);
+  assert.equal(find('[aria-label="收起错误提示"]'), null);
+  await update({ stage: "Failed", reason });
+  await reload();
+  assert.equal(find(".row-reason"), null);
+  assert.equal(find(".item button.tint").textContent, "更新");
+  assert.doesNotMatch(find(".tabs").textContent, /异常\s*1/);
+  await click('[aria-label="查看 Demo 详情"]');
+  assert.match(find(".drawer .history").textContent, /网络连接失败/);
+});
 
 test("download controls isolate clicks, sync drawer, pause and reconnect without extra notices", async (t) => {
   const { db, update } = await downloadApp(t);

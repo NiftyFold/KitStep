@@ -138,47 +138,75 @@ fn clear(root: &Path) -> Result<u64> {
     Ok(bytes)
 }
 
-fn snapshot(url: &Url) -> Option<String> {
-    #[cfg(windows)]
-    {
-        crate::source::proxy::snapshot(url).ok().flatten()
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = url;
-        None
-    }
+// Keep thresholds in the same decimal units as the displayed download rate.
+const HINT_RATE: f64 = 100_000.0;
+const SWITCH_RATE: f64 = 512_000.0;
+type Route = Option<String>;
+type Connection = (Client, Route);
+
+trait Routes: Sync {
+    fn snapshot(&self, url: &Url) -> Result<Route>;
+    fn connection(&self, url: &Url, mode: &ProxyMode) -> Result<Connection>;
+}
+
+#[derive(Debug, PartialEq)]
+enum Decision {
+    Hint(Option<ProxyChange>),
+    Switch(Route),
 }
 
 #[derive(Default)]
 struct SlowRoute {
     last: u64,
     slow: Duration,
+    attempted: std::collections::HashSet<Route>,
 }
+
 impl SlowRoute {
+    fn reset(&mut self, bytes: u64) {
+        self.last = bytes;
+        self.slow = Duration::ZERO;
+    }
+
+    fn fast(&self, bytes: u64, elapsed: Duration) -> bool {
+        bytes.saturating_sub(self.last) as f64 >= SWITCH_RATE * elapsed.as_secs_f64()
+    }
+
     fn sample(
         &mut self,
         bytes: u64,
         elapsed: Duration,
-        original: &Option<String>,
-        current: impl FnOnce() -> Option<String>,
-    ) -> Option<ProxyChange> {
+        original: &Route,
+        current: impl FnOnce() -> Result<Route>,
+    ) -> Decision {
+        let fast = self.fast(bytes, elapsed);
         let delta = bytes.saturating_sub(self.last);
         self.last = bytes;
-        if delta as f64 >= 128.0 * 1024.0 * elapsed.as_secs_f64() {
+        if delta as f64 >= HINT_RATE * elapsed.as_secs_f64() {
             self.slow = Duration::ZERO;
-            return None;
+        } else {
+            self.slow += elapsed;
         }
-        self.slow += elapsed;
-        if self.slow < Duration::from_secs(4) {
-            return None;
+        if fast {
+            return Decision::Hint(None);
         }
-        let new = current()?;
-        match original {
-            None => Some(ProxyChange::Enabled),
-            Some(old) if old != &new => Some(ProxyChange::Changed),
-            _ => None,
+        let Ok(new) = current() else {
+            return Decision::Hint(None);
+        };
+        if &new != original {
+            if self.attempted.insert(new.clone()) {
+                return Decision::Switch(new);
+            }
+            return Decision::Hint(Some(if original.is_none() {
+                ProxyChange::Enabled
+            } else {
+                ProxyChange::Changed
+            }));
         }
+        Decision::Hint(
+            (original.is_none() && self.slow >= Duration::from_secs(8))
+                .then_some(ProxyChange::SlowDirect),
+        )
     }
 }
 
@@ -200,6 +228,12 @@ impl Meter<'_> {
             total_bytes: self.total,
             proxy_change: self.hint,
         });
+    }
+    fn set_hint(&mut self, hint: Option<ProxyChange>) {
+        if self.hint != hint {
+            self.hint = hint;
+            self.publish();
+        }
     }
     fn reset(&mut self, plan: &Plan) {
         self.total = plan.total;
@@ -292,6 +326,13 @@ impl Attempt<'_, '_> {
                         .send()
                         .await
                         .map_err(reqwest::Error::without_url)?;
+                    // A rejected range can restart as a full response. Other
+                    // HTTP errors during a switch should keep the checkpoint.
+                    if response.status() != reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
+                        response
+                            .error_for_status_ref()
+                            .map_err(reqwest::Error::without_url)?;
+                    }
                     let headers = response.headers();
                     ensure!(
                         response.status() == reqwest::StatusCode::PARTIAL_CONTENT
@@ -318,8 +359,17 @@ impl Attempt<'_, '_> {
         .await?;
         Ok(())
     }
-    async fn run(&self, engine: &Engine<'_>, plan: &mut Plan) -> Result<()> {
-        let mut response = engine.get(self.client, self.url.clone()).await?;
+    async fn run(
+        &self,
+        engine: &Engine<'_>,
+        plan: &mut Plan,
+        prepared: Option<Response>,
+    ) -> Result<()> {
+        let switching = prepared.is_some();
+        let mut response = match prepared {
+            Some(response) => response,
+            None => engine.get(self.client, self.url.clone()).await?,
+        };
         let remote = Plan::from(&response)?;
         if !plan.valid(self.root, &remote) {
             clear(self.root)?;
@@ -332,14 +382,16 @@ impl Attempt<'_, '_> {
             // Reuse the already validated CDN destination for this attempt only.
             let destination = response.url().clone();
             drop(response);
-            if self.ranges(&destination, plan, tag, total).await.is_ok() {
-                return Ok(());
+            match self.ranges(&destination, plan, tag, total).await {
+                Ok(()) => return Ok(()),
+                Err(e) if switching && e.is::<reqwest::Error>() => return Err(e),
+                Err(_) => {}
             }
-            // Dropping try_join_all closes every sibling before resetting files.
-            clear(self.root)?;
-            *plan = Plan::default();
+            // Don't discard parts until a replacement request succeeds.
             response = engine.get(self.client, self.url.clone()).await?;
-            *plan = Plan::from(&response)?;
+            let remote = Plan::from(&response)?;
+            clear(self.root)?;
+            *plan = remote;
             plan.sizes = vec![0];
             self.meter.lock().unwrap().reset(plan);
         }
@@ -347,8 +399,17 @@ impl Attempt<'_, '_> {
     }
 }
 
-impl Engine<'_> {
-    fn connection(&self, url: &Url, mode: &ProxyMode) -> Result<(Client, Option<String>)> {
+impl Routes for Engine<'_> {
+    fn snapshot(&self, url: &Url) -> Result<Route> {
+        #[cfg(windows)]
+        if url.scheme() == "https" {
+            return crate::source::proxy::snapshot(url).map_err(anyhow::Error::msg);
+        }
+        let _ = url;
+        bail!("系统代理不可用")
+    }
+
+    fn connection(&self, url: &Url, mode: &ProxyMode) -> Result<Connection> {
         if url.scheme() == "http" {
             // Only loopback fixtures accept HTTP. Keep their proxy local too.
             #[cfg(test)]
@@ -374,6 +435,20 @@ impl Engine<'_> {
         let builder = with_proxy(builder, mode).map_err(anyhow::Error::msg)?;
         Ok((Self::download_client(builder)?, None))
     }
+}
+impl Engine<'_> {
+    async fn probe(
+        &self,
+        routes: &impl Routes,
+        url: &Url,
+        target: Route,
+    ) -> Result<(Connection, Response)> {
+        let connection = routes.connection(url, &ProxyMode::System)?;
+        ensure!(connection.1 == target, "系统代理已变化");
+        let response = self.get(&connection.0, url.clone()).await?;
+        Plan::from(&response)?;
+        Ok((connection, response))
+    }
 
     pub(super) async fn transfer(
         &self,
@@ -382,6 +457,18 @@ impl Engine<'_> {
         root: &Path,
         path: &Path,
         emit: &Progress<'_>,
+    ) -> Result<(u64, Client)> {
+        self.transfer_via(app, url, root, path, emit, self).await
+    }
+
+    async fn transfer_via(
+        &self,
+        app: &ManagedApp,
+        url: Url,
+        root: &Path,
+        path: &Path,
+        emit: &Progress<'_>,
+        routes: &impl Routes,
     ) -> Result<(u64, Client)> {
         let mut job = Registration::begin(self.store, app.name.clone())?;
         let mut plan = Plan::default();
@@ -395,20 +482,24 @@ impl Engine<'_> {
             last: None,
             hint: None,
         });
+        let mut slow = SlowRoute::default();
+        let mut next = None;
+        let mut fallback = None;
         let client = loop {
             let request = if paused {
                 job.rx.recv().await.context("下载已结束")?
             } else {
                 let mode = self.store.settings()?.proxy;
                 let system = mode == ProxyMode::System;
-                let (client, original) = self.connection(&url, &mode)?;
-                meter.lock().unwrap().reset(&plan);
-                let mut slow = SlowRoute {
-                    last: plan.bytes(),
-                    ..Default::default()
+                let ((client, original), prepared) = match next.take() {
+                    Some(next) => next,
+                    None => (routes.connection(&url, &mode)?, None),
                 };
+                meter.lock().unwrap().reset(&plan);
+                slow.reset(plan.bytes());
                 let mut last = Instant::now();
-                let mut ticks = tokio::time::interval(Duration::from_secs(1));
+                let mut ticks = tokio::time::interval(Duration::from_secs(2));
+                ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
                 ticks.tick().await;
                 let attempt = Attempt {
                     client: &client,
@@ -416,30 +507,77 @@ impl Engine<'_> {
                     root,
                     meter: &meter,
                 };
+                // Keep the old stream alive until the new route has returned
+                // usable headers. Controls and the old transfer stay responsive.
+                let mut replacement = None;
                 let interrupt = {
-                    let transfer = attempt.run(self, &mut plan);
+                    let transfer = attempt.run(self, &mut plan, prepared);
                     tokio::pin!(transfer);
+                    let mut probe = None;
                     loop {
                         tokio::select! {
                             biased;
                             Some(request) = job.rx.recv() => break Some(request),
-                            _ = ticks.tick(), if system => {
-                                let mut meter = meter.lock().unwrap();
-                                let hint = slow.sample(meter.bytes, last.elapsed(), &original, || snapshot(&url));
-                                last = Instant::now();
-                                if meter.hint != hint {
-                                    meter.hint = hint;
-                                    meter.publish();
-                                }
-                            }
                             result = &mut transfer => {
-                                result?;
+                                if let Err(error) = result {
+                                    if let Some(previous) = fallback.take()
+                                        && error.is::<reqwest::Error>() {
+                                        next = Some((previous, None));
+                                        break None;
+                                    }
+                                    return Err(error);
+                                }
                                 break job.finish();
+                            }
+                            _ = ticks.tick(), if system => {
+                                let bytes = meter.lock().unwrap().bytes;
+                                let decision = slow.sample(bytes, last.elapsed(), &original, || {
+                                    ensure!(self.store.settings()?.proxy == ProxyMode::System, "代理模式已更改");
+                                    routes.snapshot(&url)
+                                });
+                                last = Instant::now();
+                                let hint = match decision {
+                                    Decision::Switch(target) => {
+                                        probe = Some(Box::pin(self.probe(routes, &url, target)));
+                                        None
+                                    }
+                                    Decision::Hint(hint) => {
+                                        if !matches!(hint, Some(ProxyChange::Enabled | ProxyChange::Changed)) {
+                                            probe = None;
+                                        }
+                                        if probe.is_none() { hint } else { None }
+                                    }
+                                };
+                                meter.lock().unwrap().set_hint(hint);
+                            }
+                            result = async { probe.as_mut().unwrap().await }, if probe.is_some() => {
+                                probe = None;
+                                if let Ok((connection, response)) = result {
+                                    let bytes = meter.lock().unwrap().bytes;
+                                    let fast = slow.fast(bytes, last.elapsed());
+                                    if !fast && self.store.settings()?.proxy == ProxyMode::System
+                                        && routes.snapshot(&url).as_ref().ok() == Some(&connection.1) {
+                                        replacement = Some((connection, response));
+                                        break None;
+                                    }
+                                } else {
+                                    let hint = if original.is_none() { ProxyChange::Enabled } else { ProxyChange::Changed };
+                                    meter.lock().unwrap().set_hint(Some(hint));
+                                }
                             }
                         }
                     }
                 };
                 // All network futures and buffered writers are dropped here.
+                if let Some((connection, response)) = replacement {
+                    fallback = Some((client.clone(), original));
+                    next = Some((connection, Some(response)));
+                }
+                if next.is_some() {
+                    plan.checkpoint(root)?;
+                    continue;
+                }
+                fallback = None;
                 let Some(request) = interrupt else {
                     meter.lock().unwrap().publish();
                     break client;

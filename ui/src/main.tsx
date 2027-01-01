@@ -243,7 +243,7 @@ export function Status({
     );
   }
   if (active(event))
-    return <Transfer name={row.binding.name} event={event} speed={speed} />;
+    return <Transfer canNavigate name={row.binding.name} event={event} speed={speed} />;
   return <div className={"stage " + color}>{stages[event.stage]}</div>;
 }
 function Tile({ name, src }: { name: string; src?: string | null }) {
@@ -329,7 +329,7 @@ export function App() {
     return saved === "dark" || saved === "light" ? saved : "system";
   });
   const [candidates, inbox] = useState<Candidate[]>([]),
-    [events, progress] = useState<Record<string, Progress>>({});
+    [events, progress] = useState<Record<string, Progress & { hideReason?: boolean }>>({});
   const [meter] = useState(() => new DownloadRates());
   const [rates, setRates] = useState<Record<string, string>>({});
   const downloading = Object.values(events).some(
@@ -346,6 +346,7 @@ export function App() {
     );
     return () => clearInterval(timer);
   }, [downloading, meter]);
+  const [dismissedTransfer, dismissTransfer] = useState("");
   const [closeDownload, confirmClose] =
     useState<Extract<CloseReason, { stage: "Download" }>>();
   const [exiting, exit] = useState(false);
@@ -826,7 +827,21 @@ export function App() {
   };
   return (
     <AiContext.Provider value={ai}>
-    <TransferContext.Provider value={{notify: say, interactive: data.settings.installer_mode === "Interactive"}}>
+    <TransferContext.Provider value={{
+      notify: say,
+      interactive: data.settings.installer_mode === "Interactive",
+      dismissed: dismissedTransfer,
+      dismiss: dismissTransfer,
+      networkSettings: () => {
+        select("");
+        go(3);
+        requestAnimationFrame(() => {
+          const proxy = document.getElementById("proxy");
+          proxy?.scrollIntoView({ block: "center" });
+          proxy?.focus({ preventScroll: true });
+        });
+      },
+    }}>
     <div className="shell">
       <AiProgress/>
       <aside>
@@ -1238,7 +1253,7 @@ export function App() {
                       isMissingChecksum(t.error) ||
                       (!b.verified && /SHA-256|校验/.test(t.error ?? ""))));
                   const detail =
-                    (event?.reason &&
+                    (event?.reason && !events[b.id]?.hideReason &&
                     !/GitHub 已暂停检查|等待 GitHub 恢复后检查/.test(
                       event.reason,
                     )
@@ -1256,7 +1271,7 @@ export function App() {
                       }}
                       key={b.id}
                     >
-                      <div className="gridrow">
+                      <div className={active(event) ? "gridrow transferring" : "gridrow"}>
                         {!selectableRow(r) ? (
                           <span />
                         ) : (
@@ -1478,6 +1493,23 @@ export function App() {
                               event.new_asset &&
                               " · " + event.new_asset}
                           </span>
+                          {event?.stage === "Failed" && event.reason &&
+                            !/校验|签名|sha-256|checksum|signature|证书|手动核对|certificate/i.test(event.reason) && (
+                              <button
+                                type="button"
+                                className="icon ghost"
+                                aria-label="收起错误提示"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  progress((old) => ({
+                                    ...old,
+                                    [b.id]: { ...event, hideReason: true },
+                                  }));
+                                }}
+                              >
+                                <X size={14} />
+                              </button>
+                            )}
                         </div>
                       )}
                     </article>

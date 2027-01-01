@@ -1028,7 +1028,7 @@ export function Details({
                 : "KitStep 核对安装包后才能安装。")}
           </p>
         )}
-        {event && active(event) && <Transfer name={b.name} event={event} speed={speed} />}
+        {event && active(event) && <Transfer canNavigate name={b.name} event={event} speed={speed} />}
         {event && !active(event) && (
           <p
             className={

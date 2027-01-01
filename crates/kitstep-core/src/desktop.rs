@@ -1534,6 +1534,67 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn restart_keeps_network_failure_in_history_only() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let paths = AppPaths::new(dir.path().join("home"));
+        let open = || Desktop::new(paths.clone(), Arc::new(MemorySecrets::default()));
+        let d = open()?;
+        let app = ManagedApp::new(
+            "Demo".into(),
+            dir.path().join("Demo.exe"),
+            InstallMode::UserInstaller,
+            "org/Demo".into(),
+        )?;
+        fs::write(&app.executable, b"stub")?;
+        fs::write(dir.path().join("package.json"), br#"{"version":"1.0.0"}"#)?;
+        d.store.save(&app)?;
+        let release = br#"{"tag_name":"v2.0.0","assets":[{"name":"Demo_2.0.0_x64-setup.exe","digest":"sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"}]}"#;
+        d.store.record_check(
+            &d.github()?.key(&app.repository, false),
+            updater::now(),
+            Some(("v2", release)),
+            None,
+        )?;
+        let mut h = History {
+            app_id: app.id.clone(),
+            from_version: Some("1.0.0".into()),
+            to_version: "v2.0.0".into(),
+            asset_name: "Demo_2.0.0_x64-setup.exe".into(),
+            checksum_status: "Pending".into(),
+            outcome: Outcome::Failed,
+            message:
+                "error decoding response body: request or response body error: operation timed out"
+                    .into(),
+            started_at: 100,
+            finished_at: 140,
+        };
+        d.store.record(&h)?;
+        drop(d);
+        let d = open()?;
+        let row = d.list().await?.pop().unwrap();
+        assert!(row.last_failure.is_none());
+        assert_eq!(row.report.status, Status::UpdateAvailable);
+        assert_eq!(
+            row.report.matched_asset.as_deref(),
+            Some(h.asset_name.as_str())
+        );
+        let history = d.store.history()?;
+        assert_eq!(history[0].message, h.message);
+        assert_eq!(history[0].finished_at, 140);
+        h.message = "Installer exited with code 1".into();
+        d.store.record(&h)?;
+        assert!(d.list().await?[0].last_failure.is_none());
+        assert_eq!(d.store.history()?[0].message, h.message);
+        h.message = "ChecksumMismatch".into();
+        d.store.record(&h)?;
+        assert_eq!(
+            d.list().await?[0].last_failure.as_ref().unwrap().1,
+            h.message
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn stale_target_is_recorded_then_only_the_confirmed_plan_runs() -> Result<()> {
         use crate::updater::{InstallerLauncher, InstallerPlan};
         use std::{

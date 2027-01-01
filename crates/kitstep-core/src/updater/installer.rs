@@ -178,6 +178,27 @@ impl InstallerLauncher for NativeLauncher {
     }
 }
 
+// Silent updaters can abort during initialization while the app lives in
+// the tray. Check the exact executable, never close it or its neighbours.
+pub(super) fn check_running(app: &ManagedApp, execution: InstallerExecutionMode) -> Result<()> {
+    #[cfg(not(windows))]
+    let _ = (app, execution);
+    #[cfg(windows)]
+    if execution == InstallerExecutionMode::Silent
+        && matches!(
+            app.mode,
+            InstallMode::UserInstaller | InstallMode::SystemInstaller
+        )
+        && windows::executable_running(&app.executable).unwrap_or(false)
+    {
+        bail!(
+            "{} 正在运行，请从任务栏托盘退出后重试，或将安装方式改为「弹出向导」",
+            app.name
+        );
+    }
+    Ok(())
+}
+
 pub(super) struct InstallerStrategy;
 #[async_trait::async_trait]
 impl UpdaterStrategy for InstallerStrategy {
@@ -191,18 +212,20 @@ impl UpdaterStrategy for InstallerStrategy {
     ) -> Result<String> {
         ensure!(a.executable.is_file(), "Missing installation");
         let mut record = crate::storage::RollbackRecord::pending(a, p, package)?;
-        let plan = InstallerPlan::detect(
-            package,
-            &p.asset,
-            a.mode,
-            engine.store.settings()?.installer_mode,
-        )?;
+        let execution = engine.store.settings()?.installer_mode;
+        check_running(a, execution)?;
+        let plan = InstallerPlan::detect(package, &p.asset, a.mode, execution)?;
         emit(Event::Installing);
         let code = engine.launcher.launch(&plan)?;
-        ensure!(
-            code == 0 || (plan.flavor == InstallerFlavor::Msi && code == 3010),
-            "Installer exited with code {code}"
-        );
+        if code != 0 && !(plan.flavor == InstallerFlavor::Msi && code == 3010) {
+            if execution == InstallerExecutionMode::Silent {
+                bail!(
+                    "静默安装未成功（退出码 {code}），请确认已从托盘退出 {}，或将安装方式改为「弹出向导」后重试",
+                    a.name
+                );
+            }
+            bail!("安装未完成（退出码 {code}），请根据安装向导的提示重试");
+        }
         emit(Event::VerifyingInstall);
         verify(a, p).await?;
         record.uninstall = engine.launcher.uninstall_command(a);
@@ -214,6 +237,23 @@ impl UpdaterStrategy for InstallerStrategy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn silent_update_detects_the_running_executable_without_closing_it() -> Result<()> {
+        let app = ManagedApp::new(
+            "Demo".into(),
+            fs::canonicalize(std::env::current_exe()?)?,
+            InstallMode::UserInstaller,
+            "org/demo".into(),
+        )?;
+        let error = check_running(&app, InstallerExecutionMode::Silent)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("Demo 正在运行") && error.contains("弹出向导"));
+        check_running(&app, InstallerExecutionMode::Interactive)?;
+        Ok(())
+    }
 
     #[test]
     fn msi_execution_uses_system_installer_and_preserves_scope() -> Result<()> {
