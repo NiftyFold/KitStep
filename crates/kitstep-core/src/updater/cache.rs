@@ -39,7 +39,7 @@ pub(crate) fn validate_path(path: &Path) -> Result<()> {
     );
     Ok(())
 }
-fn linked(m: &fs::Metadata) -> bool {
+pub(super) fn linked(m: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -183,6 +183,10 @@ pub fn save(
     auto_clean: bool,
 ) -> Result<CacheStatus> {
     let _guard = lock(paths)?;
+    ensure!(
+        dir == store.settings()?.download_cache_dir || !store.pending_installs().has_pending(),
+        "请先完成或取消待安装任务，再更改缓存目录"
+    );
     if let Some(path) = &dir {
         validate_path(Path::new(path))?;
     }
@@ -202,6 +206,10 @@ pub fn save(
 pub fn clean(paths: &AppPaths, store: &StateStore) -> Result<CleanResult> {
     let _guard = lock(paths)?;
     let s = store.settings()?;
+    ensure!(
+        !store.pending_installs().has_pending(),
+        "请先完成或取消待安装任务，再清理下载缓存"
+    );
     let cleaned_bytes = visit(paths, &s, true)?.bytes;
     Ok(CleanResult {
         cleaned_bytes,
@@ -231,7 +239,11 @@ pub fn sweep(paths: &AppPaths, store: &StateStore) -> Result<usize> {
                     .is_some_and(|s| Uuid::parse_str(s).is_ok())
             };
             let path = entry.path();
-            if !owned || linked(&fs::symlink_metadata(&path)?) || !entry.file_type()?.is_dir() {
+            if !owned
+                || store.pending_installs().owns(&path)
+                || linked(&fs::symlink_metadata(&path)?)
+                || !entry.file_type()?.is_dir()
+            {
                 continue;
             }
             // Do not recurse into extraction directories, saved installers or
@@ -242,7 +254,8 @@ pub fn sweep(paths: &AppPaths, store: &StateStore) -> Result<usize> {
                 let name = name.to_string_lossy();
                 if (name.ends_with(".part")
                     || name == "download.json"
-                    || !rollback && name == "package")
+                    || !rollback
+                        && matches!(name.as_ref(), "package" | "package.exe" | "package.msi"))
                     && file.file_type()?.is_file()
                     && !linked(&fs::symlink_metadata(file.path())?)
                 {

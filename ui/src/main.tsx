@@ -3,6 +3,7 @@ import {
   useEffect,
   useEffectEvent,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -36,6 +37,7 @@ import {
   active,
   api,
   type Binding,
+  type InstallChoice,
   type Bootstrap,
   type Candidate,
   type CloseReason,
@@ -48,6 +50,8 @@ import {
 import { modes, sections, filters, stages, statuses } from "./zh";
 import {
   abnormal,
+  afterUpdate,
+  discovered,
   isAgentCli,
   selection,
   selectableRow,
@@ -95,7 +99,7 @@ import {
   needsPackage,
   waitText,
 } from "./checks";
-import { Transfer, TransferContext } from "./Transfer";
+import { InstallGuide, Transfer, TransferContext } from "./Transfer";
 import { DownloadRates } from "./speed";
 
 const empty: Bootstrap = {
@@ -196,9 +200,7 @@ export function Status({
     ? "danger"
     : event?.stage === "PlanChanged"
       ? "amber"
-      : event?.stage === "Completed"
-        ? "saved"
-        : "";
+      : "";
   if (!event) {
     const isLatest = !held(row) && !abnormal(row, event) && state === "Current";
     const isSoftWarning =
@@ -496,7 +498,13 @@ export function App() {
       dark.removeEventListener("change", apply);
     };
   }, [mode]);
-  const apps = data.apps;
+  const [oneTimeMode, setOneTimeMode] = useState<InstallChoice>(null);
+  const apps = useMemo(
+    () => data.apps.map((r) => afterUpdate(r, events[r.binding.id])),
+    [data.apps, events],
+  );
+  const awaitingExit = (r: Row) =>
+    lastEvent(r, events[r.binding.id])?.stage === "AwaitingExit";
   const present = apps.filter((r) => r.report.status !== "Missing");
   const problems = present.filter((r) => r.report.error || held(r));
   const checkBlocked = !present.some((r) => canCheck(r, quota, now));
@@ -504,7 +512,7 @@ export function App() {
   const waiting = apps.filter(needsPackage);
   const resumable = waiting.filter(filesAllowed);
   const installable = apps.filter(
-    (r) => r.binding.verified && ready(r) && filesAllowed(r),
+    (r) => r.binding.verified && ready(r) && filesAllowed(r) && !awaitingExit(r),
   );
   const restricted = present.some(
     (r) =>
@@ -545,7 +553,7 @@ export function App() {
     unverified,
   } = selection(rows, selected, updates);
   const targets = matchedTargets.filter(
-    (r) => r.binding.verified && filesAllowed(r),
+    (r) => r.binding.verified && filesAllowed(r) && !awaitingExit(r),
   );
   const markSeen = (id: string) =>
     run("标记已读", async () => {
@@ -640,8 +648,9 @@ export function App() {
   },say);
   const [lookup,setLookup]=useState<string[]>([]);
   const lookupPicked=unmatched.filter(c=>lookup.includes(c.report.app.executable)).map(c=>repository(c.report));
-  const summaries=picked.filter(eligible).map(release);
-  useAiCache(page === 0 ? releaseCache(apps) : [], ai, apps);
+  const showSummary = (row: Row) => discovered(row) && !row.binding.watch && eligible(row);
+  const summaries = picked.filter(showSummary).map(release);
+  useAiCache(page === 0 ? releaseCache(apps) : [], ai, data.apps);
   useAiCache(candidates.map(c=>repository(c.report)),ai);
   const scan = () =>
     run("扫描本机", async () => {
@@ -699,8 +708,8 @@ export function App() {
       await refresh();
       say(
         items.length === 1
-          ? "已确认来源 · " + items[0].binding.name
-          : "已确认 " + items.length + " 款软件的来源",
+          ? "已确认 · " + items[0].binding.name
+          : "已确认 " + items.length + " 款软件",
         false,
         undefined,
         items.length,
@@ -753,7 +762,7 @@ export function App() {
       if (failed || pending || r.quota.retry_at) return;
       return checkSummary(r.items);
     });
-  const start = (items: Row[]) =>
+  const start = (items: Row[], choice?: InstallChoice) =>
     run("更新", async () => {
       const targets = items.map(
         ({ binding: b, report: r, reviewed_digest, reviewed_manifest }) => ({
@@ -766,7 +775,7 @@ export function App() {
         }),
       );
       choose([]);
-      select("");
+      if (choice !== undefined) setOneTimeMode(choice);
       const apply = (items: Progress[]) => {
         for (const item of items) meter.observe(item, performance.now());
         progress((old) => ({
@@ -776,9 +785,19 @@ export function App() {
       };
       apply(targets.map(({ id }) => ({ id, stage: "Queued" })));
       try {
-        const results = await api.start(targets);
+        const results = choice === undefined
+          ? await api.start(targets)
+          : [await api.resolveInstall(targets[0].id, choice)];
         apply(results);
-        const finished = results.filter((item) => item.stage !== "Cancelled");
+        if (choice === null) {
+          const bytes = results[0].cleaned_bytes ?? 0;
+          say(bytes ? "已取消安装，释放 " + size(bytes) + " 缓存空间" : "已取消安装，未产生缓存");
+        } else if (choice === "Silent" && results[0]?.stage === "AwaitingExit") {
+          say(items[0].binding.name + " 仍在运行，请从任务栏托盘退出后再试");
+        }
+        const finished = results.filter((item) =>
+          item.stage !== "Cancelled" && item.stage !== "AwaitingExit",
+        );
         if (!finished.length) return;
         say(
           summary(
@@ -796,8 +815,16 @@ export function App() {
         apply(failures);
         say(summary(failures), true);
       } finally {
+        setOneTimeMode(null);
         const fresh = await api.list();
         set((old) => ({ ...old, apps: fresh }));
+        if (choice !== undefined && fresh.some((r) =>
+          r.binding.id === targets[0].id && r.pending_install,
+        )) progress((old) => {
+          const next = { ...old };
+          delete next[targets[0].id];
+          return next;
+        });
       }
     });
   const update = (items: Row[]) => {
@@ -829,7 +856,7 @@ export function App() {
     <AiContext.Provider value={ai}>
     <TransferContext.Provider value={{
       notify: say,
-      interactive: data.settings.installer_mode === "Interactive",
+      interactive: (oneTimeMode ?? data.settings.installer_mode) === "Interactive",
       dismissed: dismissedTransfer,
       dismiss: dismissTransfer,
       networkSettings: () => {
@@ -942,7 +969,7 @@ export function App() {
                       disabled={disabled}
                       onClick={() => verify(unverified)}
                     >
-                      批量确认来源 ({unverified.length})
+                      批量确认 ({unverified.length})
                     </button>
                   )}
                 </>
@@ -1368,7 +1395,7 @@ export function App() {
                           event={event}
                         />
                         <div className="actions">
-                          {eligible(r) && <AiButton requests={[release(r)]}>AI 更新速阅</AiButton>}
+                          {showSummary(r) && <AiButton requests={[release(r)]}>AI 更新速阅</AiButton>}
                           {missing ? (
                             <button
                               className="small"
@@ -1403,7 +1430,7 @@ export function App() {
                                   verify([r]);
                                 }}
                               >
-                                确认来源
+                                确认
                               </button>
                               <button
                                 className="small ghost"
@@ -1444,7 +1471,7 @@ export function App() {
                             >
                               查看发布页
                             </button>
-                          ) : ready(r) ? (
+                          ) : awaitingExit(r) ? null : ready(r) ? (
                             <button
                               className="small tint"
                               disabled={disabled || !filesAllowed(r)}
@@ -1479,7 +1506,11 @@ export function App() {
                           </button>
                         </div>
                       </div>
-                      {ai.status.ready && eligible(r) && <AiResult request={release(r)}/>}
+                      {event?.stage === "AwaitingExit" && (
+                        <InstallGuide name={b.name} event={event} disabled={disabled}
+                          onChoose={(choice) => start([r], choice)} />
+                      )}
+                      {ai.status.ready && showSummary(r) && <AiResult request={release(r)}/>}
                       {detail && (
                         <div
                           className={
@@ -1565,7 +1596,7 @@ export function App() {
                       不再显示
                     </button>
                   </div>
-                  <AiResult request={repository(r)} disabled={disabled} confirm={repo=>run("确认来源",()=>bind({
+                  <AiResult request={repository(r)} disabled={disabled} confirm={repo=>run("确认",()=>bind({
                     name:r.app.name,repository:repo,path:r.app.executable,mode:r.app.mode,asset_pattern:null,include_prerelease:false,skipped_tag:null
                   }))}/>
                   </div>
@@ -1684,6 +1715,7 @@ export function App() {
           wait={wait}
           onForce={() => review([appDrawerState.item!])}
           onUpdate={() => update([appDrawerState.item!])}
+          onChoose={(choice) => start([appDrawerState.item!], choice)}
           onRollback={async () => {
             const targetId = appDrawerState.item!.binding.id;
             progress((old) =>

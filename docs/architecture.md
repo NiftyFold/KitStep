@@ -46,12 +46,12 @@ KitStep 通过 Tauri 2 NSIS 标准 Windows 安装程序分发，不提供便携�
 | `%LOCALAPPDATA%\KitStep\webview\` | 固定的 WebView2 用户数据目录，独立于下载目录 |
 | `%LOCALAPPDATA%\KitStep\logs\` | 为诊断日志预留，更新结果写入数据库 |
 
-- 新扫描的匹配项以 `verified = false` 加入列表。原有 0.1.0 记录迁移为已确认，忽略操作在同一个事务内移除列表项并保存忽略路径。首次更新需确认来源。提交的版本和安装包与重新获取的发布信息不一致时，记录 `PlanChanged`，刷新目标并等待用户再次确认。
+- 新扫描的匹配项以 `verified = false` 加入列表。原有 0.1.0 记录迁移为已确认，忽略操作在同一个事务内移除列表项并保存忽略路径。首次更新需确认。提交的版本和安装包与重新获取的发布信息不一致时，记录 `PlanChanged`，刷新目标并等待用户再次确认。
 - GitHub API 优先使用显式令牌和环境变量，随后读取 Windows 凭据管理器的 `KitStep/github_token`。公开资产用单独的 HTTPS 客户端下载。清单按 ID 合并绑定，保留变体、忽略项及非敏感设置，排除令牌、原始证据、响应缓存及历史。代理仅接受无凭据的 HTTP(S) 地址。
 - `kitstep check` 复用 SQLite 条件请求缓存。`--persist` 保存高置信度且匹配到资产的应用。已确认的绑定优先于重新推断。`add` 支持 `--mode user|system|portable|cli` 和文件名 glob。导入的绑定决定下一次更新的下载源和目标路径，仅导入可信清单。
 - `update <名称或 ID> --dry-run --json` 输出计划。执行时 Engine 持有任务锁，按顺序发送可序列化的 UpdateProgressEvent。先下载并验证同一 Release 的 SHA-256，缺失记录 NotProvided，已提供却无法验证时中止。启动时 sweep 只清理无人使用的任务目录。
 - 便携版先解包 ZIP、检查路径，再枚举目标目录内的进程，发送 WM_CLOSE。超时返回 ProcessInUse。保留 INI、配置及自定义目录，成功后可重启原来运行的应用。CLI 仅替换匹配的单个文件，限时执行 `--version`。两者在目标卷内建立临时备份，写入或验证失败按相反顺序恢复。系统阻止恢复时保留备份并报告路径。
-- 安装版按 HKCU 直接启动或 HKLM 经 ShellExecuteExW 的 runas 提权。识别 Inno 和 NSIS 的静默参数，未知 EXE 交互运行。等待退出后检查原路径及版本。外部安装程序自行控制文件事务，KitStep 无法回滚其任意副作用。
+- 安装版按 HKCU 直接启动或 HKLM 经 ShellExecuteExW 的 runas 提权。无感安装识别 Inno 和 NSIS 的安装参数，未知 EXE 交互运行。下载前和启动安装器前检查目标程序。若程序仍在运行，保留当前会话内的更新计划和已校验的安装包；继续安装时重新核对路径与 SHA-256。普通安装仅覆盖本次操作，取消或下次启动时清理待安装文件。等待退出后检查原路径及版本。外部安装程序自行控制文件事务，KitStep 无法回滚其任意副作用。
 
 ## 桌面端与扩展
 

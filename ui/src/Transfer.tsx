@@ -1,6 +1,6 @@
 import { createContext, useContext, useState, type MouseEvent } from "react";
 import { Pause, Play, X } from "lucide-react";
-import { api, type DownloadAction, type Progress } from "./api";
+import { api, type DownloadAction, type Progress, type InstallChoice } from "./api";
 import { size } from "./state";
 import { stages } from "./zh";
 
@@ -11,6 +11,37 @@ export const TransferContext = createContext({
   dismiss: (_transfer: string) => {},
   networkSettings: () => {},
 });
+
+export function InstallGuide({ name, event, disabled, onChoose }: {
+  name: string;
+  event: Progress;
+  disabled: boolean;
+  onChoose: (choice: InstallChoice) => void;
+}) {
+  return (
+    <div className="install-guide" role="status">
+      <div>
+        检测到 {name} 正在运行，请先退出再安装。
+        <small>
+          {event.retained
+            ? "已保留" + (event.new_version ? " " + event.new_version + " " : "") + "安装包，无需重新下载。"
+            : "如果软件已最小化，请从任务栏托盘退出。"}
+        </small>
+      </div>
+      <div className="actions">
+        <button className="small primary" disabled={disabled} onClick={() => onChoose("Silent")}>
+          继续无感安装
+        </button>
+        <button className="small" disabled={disabled} onClick={() => onChoose("Interactive")}>
+          仅此次改用普通安装
+        </button>
+        <button className="small ghost" disabled={disabled} onClick={() => onChoose(null)}>
+          取消
+        </button>
+      </div>
+    </div>
+  );
+}
 
 export function Transfer({
   event,
@@ -47,7 +78,7 @@ export function Transfer({
     : stage === "Installing"
       ? (interactive ?? settings.interactive)
         ? "请按照安装向导完成安装…"
-        : "正在静默安装，请稍候…"
+        : "正在无感安装，请稍候…"
       : null;
 
   const control = (action: DownloadAction) => async (e: MouseEvent) => {

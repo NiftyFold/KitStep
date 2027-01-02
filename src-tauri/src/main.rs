@@ -254,7 +254,7 @@ command!(install_from_github_release(d,app:AppHandle,request:kitstep_core::githu
     }).await
 });
 command!(update_app_config(d,id:String,binding:Binding)->String{d.save(Some(id),binding).await});
-command!(remove_managed_app(d,id:String)->bool{d.store.remove(&id)});
+command!(remove_managed_app(d,id:String)->bool{d.store.cancel_install(&d.paths, &id)?; d.store.remove(&id)});
 command!(ignore_app(d,path:String)->(){d.ignore(path)});
 command!(unignore_app(d,path:String)->(){d.store.set_ignored(&path,false)});
 command!(review_packages(d,ids:Vec<String>)->Response<Row>{d.review_packages(ids).await});
@@ -286,6 +286,13 @@ command!(control_download(d,app:AppHandle,transfer:String,action:updater::Downlo
         app.exit(0);
     }
     Ok(bytes)
+});
+command!(resolve_install(d,app:AppHandle,id:String,mode:Option<kitstep_core::storage::InstallerExecutionMode>)->Progress{
+    let lock = app.state::<UpdateLock>();
+    let _guard = lock.try_lock().map_err(|_| anyhow::anyhow!("更新任务正在运行"))?;
+    d.resolve_install(id, mode, |event| {
+        let _ = app.emit("kitstep://update-progress", event);
+    }).await
 });
 command!(start_update(d,app:AppHandle,target:Target)->Vec<Progress>{execute(d,app,vec![target]).await});
 command!(start_batch_update(d,app:AppHandle,targets:Vec<Target>)->Vec<Progress>{execute(d,app,targets).await});
@@ -528,6 +535,7 @@ fn main() {
             check_self_update,
             install_self_update,
             control_download,
+            resolve_install,
             start_update,
             start_batch_update,
             start_rollback,

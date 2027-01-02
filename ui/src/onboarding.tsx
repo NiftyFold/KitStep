@@ -354,7 +354,7 @@ export function OnboardingModal({
                       </div>
                     </div>
                   </div>
-                  <span className="ob-badge-blue ob-pulse">确认来源</span>
+                  <span className="ob-badge-blue ob-pulse">确认</span>
                 </div>
                 <div className="ob-mini-row ob-row-slide-2">
                   <div className="ob-mini-app">
@@ -412,7 +412,7 @@ export function OnboardingModal({
                   </div>
                   <div className="ob-progress-wrap">
                     <div className="ob-progress-head">
-                      <span>静默安装模式 · 自动清理安装包</span>
+                      <span>无感安装 · 自动清理安装包</span>
                       <span className="ob-rate">6.4 MB/s</span>
                     </div>
                     <div className="ob-progress-track">

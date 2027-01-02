@@ -310,7 +310,7 @@ export function SettingsPage({
               />
               <span>
                 <strong>
-                  {mode === "Silent" ? "静默安装（推荐）" : "弹出向导"}
+                  {mode === "Silent" ? "无感安装（推荐）" : "普通安装"}
                 </strong>
                 <small>
                   {mode === "Silent"
@@ -325,7 +325,7 @@ export function SettingsPage({
       <section className="panel">
         <h3>默认新装目录</h3>
         <p>
-          新装便携版和命令行工具时，会在此目录下按仓库名创建子目录。静默新装也会建议使用该位置。已有软件的更新不受影响。
+          新装便携版和命令行工具时，会在此目录下按仓库名创建子目录。无感安装也会建议使用该位置。已有软件的更新不受影响。
         </p>
         <div className="between path">
           <code>{s.default_install_dir || "未设置"}</code>

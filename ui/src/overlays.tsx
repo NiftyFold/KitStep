@@ -1,4 +1,4 @@
-import { Transfer } from "./Transfer";
+import { InstallGuide, Transfer } from "./Transfer";
 import {AiDetail,eligible,release} from "./ai";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import Markdown from "react-markdown";
@@ -573,6 +573,7 @@ export function Details({
   onSave,
   onEdit,
   onUpdate,
+  onChoose,
   onRollback,
   onRemove,
   onWatch,
@@ -600,6 +601,7 @@ export function Details({
   paused: boolean;
   onEdit: () => void;
   onUpdate: () => void;
+  onChoose: (choice: import("./api").InstallChoice) => void;
   onRollback: () => Promise<void>;
   onRemove: () => void;
   onWatch: () => void;
@@ -800,7 +802,7 @@ export function Details({
             {!b.verified && (
               <>
                 <button disabled={disabled} onClick={onVerify}>
-                  确认来源
+                  确认
                 </button>
                 <button disabled={disabled} onClick={onIgnore}>
                   忽略
@@ -954,14 +956,14 @@ export function Details({
           {!b.verified && (
             <>
               <button disabled={disabled} onClick={onVerify}>
-                确认来源
+                确认
               </button>
               <button disabled={disabled} onClick={onIgnore}>
                 忽略
               </button>
             </>
           )}
-          {b.verified && ready(row) && (
+          {b.verified && ready(row) && event?.stage !== "AwaitingExit" && (
             <button
               className="primary"
               disabled={disabled || paused}
@@ -1029,7 +1031,9 @@ export function Details({
           </p>
         )}
         {event && active(event) && <Transfer canNavigate name={b.name} event={event} speed={speed} />}
-        {event && !active(event) && (
+        {event?.stage === "AwaitingExit" ? (
+          <InstallGuide name={b.name} event={event} disabled={disabled} onChoose={onChoose} />
+        ) : event && !active(event) && (
           <p
             className={
               event.stage === "PlanChanged"
@@ -1060,7 +1064,9 @@ export function Details({
           </dt>
           <dd>
             <code>{r.latest ?? "—"}</code> ·{" "}
-            {held(row)
+            {event?.stage === "AwaitingExit"
+              ? stages.AwaitingExit
+              : held(row)
               ? "尚未检查"
               : row.version_only || r.status === "UpdateAvailable"
                 ? packageLabel(row, paused, reviewing)

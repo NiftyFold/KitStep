@@ -32,7 +32,7 @@ export function packageLabel(r: Row, paused: boolean, checking: boolean) {
       if (!r.report.matched_asset) return "无合适安装包";
       return isMissingChecksum(r.report.error) ? "需手动更新" : "校验信息异常";
     }
-    return r.binding.verified ? (paused ? "安装暂缓" : "可安装") : "待确认来源";
+    return r.binding.verified ? (paused ? "安装暂缓" : "可安装") : "待确认软件";
   }
   if (r.report.status === "Current") return "最新版";
   if (r.report.status === "Ahead") return "本地版本较高";

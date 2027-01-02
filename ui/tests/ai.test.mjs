@@ -145,6 +145,10 @@ function fixture(enabled, version) {
     switch (cmd) {
       case "get_bootstrap_state":
         return { apps, ignored: [], settings, quota };
+      case "list_managed_apps":
+        return structuredClone(apps);
+      case "github_quota":
+        return quota;
       case "get_app_detail":
         return { history: [], rollback: null };
       case "get_download_cache_status":
@@ -483,7 +487,7 @@ test("newly discovered software supports inline and batch summaries, independent
   const db = await render(t);
   const rows = [...document.querySelectorAll(".item")];
   const fresh = rows.find((r) => r.querySelector(".fresh"));
-  assert.match(fresh.textContent, /待确认来源/);
+  assert.match(fresh.textContent, /待确认软件/);
   await act(async () => fresh.querySelector(".ai-button").click());
   assert.equal(jobs(db)[0].requests[0].notes, "");
   assert.equal(q(".drawer"), null);
@@ -627,7 +631,7 @@ for (const tag of ["v4.0.64", "4.0.64"]) {
       };
       assert.match(
         q('.item:has([aria-label="选择 CC Switch"])').textContent,
-        /待确认来源/,
+        /待确认软件/,
       );
       await click('.item:has([aria-label="选择 CC Switch"]) .ai-button');
       assert.deepEqual(jobs(db)[0].requests, [expected]);
@@ -733,3 +737,82 @@ test("large batch reuses existing summaries and leaves selected cards folded", a
   await button("AI 更新速阅（3）");
   assert.equal(jobs(db).length, 2);
 });
+
+for (const initial of [true, false]) {
+  test("current rows keep cached summaries and translations only in details " + (initial ? "at startup" : "on completion"), async (t) => {
+    const db = await render(t, true, (db) => {
+      preloadAll(db);
+      const row = db.apps[0];
+      row.binding.verified = true;
+      if (initial) {
+        row.report.status = "Current";
+        row.report.local.normalized = "4.0.64";
+        row.check_state = "Cached";
+      }
+    });
+    const item = '.item:has([aria-label="选择 CC Switch"])';
+    if (!initial) {
+      assert.ok(q(item + " .ai-toggle"));
+      await act(() => emit("kitstep://update-progress", {
+        id: "app0", stage: "Completed", new_version: "v4.0.64",
+      }));
+    }
+    assert.equal(q(item + " .status.g2").textContent, "最新版");
+    assert.ok(q(item + " .status.g2 svg"));
+    assert.equal(q(item + " .ai-button"), null);
+    assert.equal(q(item + " .ai-result"), null);
+    assert.equal(q("header button.primary"), null);
+    await click(".legend input");
+    assert.equal(q("header .ai-button").textContent, "AI 更新速阅（1）");
+    await click(item);
+    await click(".drawer .ai-toggle");
+    assert.match(q(".drawer").textContent, /建议升级/);
+    await click(".ai-original summary");
+    await act(async () => q(".ai-original").dispatchEvent(new window.Event("toggle")));
+    assert.match(q(".ai-original .markdown").textContent, /Improved update stability/);
+    await button("中文译文");
+    assert.match(q(".ai-original .markdown").textContent, /本地译文/);
+    assert.equal(jobs(db).length, 0);
+  });
+}
+
+for (const choice of ["Silent", "Interactive", null]) {
+  test("pending installer synchronizes list and drawer and resolves once " + choice, async (t) => {
+    const db = await render(t);
+    const calls = [];
+    const waiting = { id: "app0", stage: "AwaitingExit", retained: true, new_version: "v2.2.0" };
+    db.override = (cmd, args) => {
+      if (cmd === "start_update") return [waiting];
+      if (cmd === "resolve_install") {
+        calls.push(args);
+        if (choice === null) return { id: "app0", stage: "Cancelled", cleaned_bytes: 1200000 };
+        if (choice === "Silent" && calls.length === 1) return waiting;
+        return { id: "app0", stage: "Completed", new_version: "v2.2.0" };
+      }
+    };
+    await button("更新");
+    assert.ok(q(".item .install-guide"));
+    assert.match(q(".item .install-guide").textContent, /CC Switch 正在运行.*无需重新下载/);
+    assert.equal(q("header button.primary"), null);
+    await click('[aria-label="查看 CC Switch 详情"]');
+    const guide = ".drawer .install-guide";
+    assert.equal(q(guide).textContent, q(".item .install-guide").textContent);
+    const label = choice === null ? "取消" : choice === "Silent" ? "继续无感安装" : "仅此次改用普通安装";
+    const choose = () => act(async () => {
+      [...q(guide).querySelectorAll("button")].find((b) => b.textContent === label).click();
+    });
+    await choose();
+    assert.deepEqual(calls, [{ id: "app0", mode: choice }]);
+    if (choice === "Silent") {
+      assert.match(q(".toast-stack").textContent, /仍在运行/);
+      await choose();
+    }
+    assert.equal(q(".install-guide"), null);
+    if (choice === null) assert.match(q(".toast-stack").textContent, /释放 1.2 MB/);
+    else {
+      assert.equal(q(".item .status.g2").textContent, "最新版");
+      assert.match(q(".toast-stack").textContent, /CC Switch 已更新至 v2.2.0/);
+    }
+    assert.equal(db.calls.some(([cmd]) => cmd === "save_settings"), false);
+  });
+}

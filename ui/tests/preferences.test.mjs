@@ -270,7 +270,7 @@ test("install menu focuses the selection, navigates, and dismisses without savin
   assert.equal(find(trigger).ariaExpanded, "false");
   await click(trigger);
   assert.equal(find(trigger).ariaExpanded, "true");
-  assert.match(find(active).textContent, /静默安装推荐/);
+  assert.match(find(active).textContent, /无感安装推荐/);
   assert.equal(document.activeElement, find(active));
   await key("ArrowDown");
   assert.equal(document.activeElement, find(other));
@@ -294,7 +294,7 @@ test("sidebar and Settings share the saved mode across remounts and roll back fa
   await click(other);
   assert.equal(find('[role="menu"]'), null);
   assert.equal(document.activeElement, find(trigger));
-  assert.match(find(trigger).textContent, /弹出向导/);
+  assert.match(find(trigger).textContent, /普通安装/);
   assert.equal(
     find('input[name="installer_mode"]:checked').value,
     "Interactive",
@@ -302,15 +302,15 @@ test("sidebar and Settings share the saved mode across remounts and roll back fa
   assert.deepEqual(db.settings.exclude_patterns, ["*.bak"]);
   assert.equal(db.settings.proxy, "Direct");
   await reload();
-  assert.match(find(trigger).textContent, /弹出向导/);
+  assert.match(find(trigger).textContent, /普通安装/);
   await click("nav button:last-child");
   await click('input[value="Silent"]');
-  assert.match(find(trigger).textContent, /静默安装/);
+  assert.match(find(trigger).textContent, /无感安装/);
   await click(trigger);
-  assert.match(find(active).textContent, /静默安装/);
+  assert.match(find(active).textContent, /无感安装/);
   db.failSave = true;
   await click(other);
-  assert.match(find(trigger).textContent, /静默安装/);
+  assert.match(find(trigger).textContent, /无感安装/);
   assert.equal(find('input[name="installer_mode"]:checked').value, "Silent");
   assert.match(find('[role="status"]').textContent, /未能保存/);
   assert.deepEqual(db.saves, ["Interactive", "Silent"]);
@@ -434,7 +434,7 @@ test("nine apps, five discoveries, two sources overlap, expiry and targeted revi
   );
   assert.equal(
     [...document.querySelectorAll("article button")].filter(
-      (b) => b.textContent === "确认来源",
+      (b) => b.textContent === "确认",
     ).length,
     2,
   );
@@ -790,12 +790,12 @@ test("fresh installation uses a local wizard preference and a silent-only direct
   const { db } = await renderApp(t);
   await inspectDemo(db, [setup]);
   await press("安装到本机");
-  assert.ok(action("弹出向导", ".modal").classList.contains("tint"));
+  assert.ok(action("普通安装", ".modal").classList.contains("tint"));
   assert.equal(find('[aria-label="安装位置"]'), null);
-  await press("静默安装", ".modal");
+  await press("无感安装", ".modal");
   assert.equal(find('[aria-label="安装位置"]').value, preview.suggested_dir);
   assert.ok(action("选择文件夹", ".modal"));
-  await press("弹出向导", ".modal");
+  await press("普通安装", ".modal");
   assert.equal(find('[aria-label="安装位置"]'), null);
   assert.deepEqual(db.saves, []);
 });
@@ -849,7 +849,7 @@ test("watch tab, batch exclusion, mark read and conversion from the drawer", asy
   await press("下载并安装到本地", ".drawer");
   assert.equal(db.inspected, "org/demo");
   assert.ok(action("校验并安装", ".modal"));
-  assert.ok(action("弹出向导", ".modal").classList.contains("tint"));
+  assert.ok(action("普通安装", ".modal").classList.contains("tint"));
 });
 
 test("AI Skills drawer stays interactive, opens folder, and exits cleanly via close button, Esc, backdrop, and rapid switch", async (t) => {
@@ -1196,7 +1196,7 @@ test("download controls isolate clicks, sync drawer, pause and reconnect without
     assert.equal(find(".transfer-controls"), null);
     assert.equal(find(".drawer .transfer").textContent, row());
   }
-  assert.equal(row(), "安装中正在静默安装，请稍候…");
+  assert.equal(row(), "安装中正在无感安装，请稍候…");
 });
 
 test("cancel clears the row and reports only bytes actually released", async (t) => {

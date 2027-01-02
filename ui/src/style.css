@@ -1588,7 +1588,32 @@ img.tile {
   padding-inline: 6px;
 }
 .gridrow .actions {
-  gap: 4px;
+  gap: 8px;
+}
+.install-guide {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  margin: 0 14px 14px;
+  background: color-mix(in srgb, var(--primary) 6%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--primary) 24%, var(--line));
+  border-radius: 12px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.install-guide small {
+  display: block;
+  margin-top: 3px;
+}
+.install-guide .actions {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.drawerbody .install-guide {
+  margin-inline: 0;
 }
 .gridrow .status {
   white-space: normal;

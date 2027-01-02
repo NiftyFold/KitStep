@@ -5,6 +5,10 @@ pub use control::{DownloadAction, DownloadInfo};
 pub(crate) mod download;
 pub(crate) mod files;
 mod installer;
+mod pending;
+use crate::storage::InstallerExecutionMode;
+use pending::Pending;
+pub(crate) use pending::PendingInstalls;
 pub mod rollback;
 pub mod self_update;
 #[cfg(windows)]
@@ -31,6 +35,10 @@ use uuid::Uuid;
 #[serde(tag = "stage")]
 pub enum UpdateProgressEvent {
     Queued,
+    AwaitingExit {
+        retained: bool,
+        new_version: String,
+    },
     Cancelled {
         cleaned_bytes: u64,
     },
@@ -91,6 +99,8 @@ pub enum ChecksumStatus {
 }
 #[derive(Debug, thiserror::Error)]
 pub enum UpdateError {
+    #[error("检测到 {0} 正在运行，请先从托盘退出软件再完成安装")]
+    AwaitingExit(String),
     #[error("已取消下载")]
     Cancelled(u64),
     #[error("ChecksumMismatch: expected {expected}, actual {actual}，请手动核对发布页")]
@@ -304,6 +314,39 @@ impl<'a> Engine<'a> {
             current.last_known_version = Some(v.normalized);
         }
         let p = plan(&current, r)?;
+        if let Some(waiting) = self.store.pending_installs().event(&a.id) {
+            emit(waiting);
+            return Err(UpdateError::AwaitingExit(a.name.clone()).into());
+        }
+        let settings = self.store.settings()?;
+        let root = cache::root(self.paths, &settings)?;
+        let job = tempfile::Builder::new()
+            .prefix(&format!("job-{}", Uuid::new_v4()))
+            .rand_bytes(0)
+            .tempdir_in(&root)?
+            .keep();
+        self.perform(
+            a,
+            Pending {
+                plan: p,
+                repository: a.repository.clone(),
+                job,
+                hash: None,
+            },
+            settings.installer_mode,
+            emit,
+        )
+        .await
+    }
+
+    async fn perform(
+        &self,
+        a: &ManagedApp,
+        mut task: Pending,
+        execution: InstallerExecutionMode,
+        emit: &Progress<'_>,
+    ) -> Result<ChecksumStatus> {
+        let Pending { plan: p, job, .. } = &task;
         let mut h = History {
             app_id: a.id.clone(),
             from_version: p.from_version.clone(),
@@ -317,48 +360,74 @@ impl<'a> Engine<'a> {
         };
         emit(Event::Queued);
         let settings = self.store.settings()?;
-        let root = cache::root(self.paths, &settings)?;
-        let job = tempfile::Builder::new()
-            .prefix(&format!("job-{}", Uuid::new_v4()))
-            .rand_bytes(0)
-            .tempdir_in(&root)?
-            .keep();
+        let mut warning = None;
+        let mut verified = None;
         let result = async {
-            installer::check_running(a, settings.installer_mode)?;
-            let (package, status) = self.download(a, &p, &job, emit).await?;
-            h.checksum_status = match &status {
-                ChecksumStatus::Verified(hash) => format!("Verified({hash})"),
-                ChecksumStatus::NotProvided => anyhow::bail!("无法验证安装包，请手动核对发布页"),
+            installer::check_running(self.launcher, a, execution)?;
+            // On Windows the open handle denies replacement until the launcher returns.
+            let _guard;
+            let (package, status) = if let Some(expected) = &task.hash {
+                emit(Event::VerifyingChecksum);
+                let (path, guard) = task.revalidate(expected)?;
+                _guard = guard;
+                (path, ChecksumStatus::Verified(expected.clone()))
+            } else {
+                self.download(a, p, job, emit).await?
             };
-            if !settings.auto_clean_downloads {
-                cache::retain(&root, &package, &a.name, &p.to_version, &p.asset)
-                    .context("无法保留下载的安装包")?;
-            }
+            let ChecksumStatus::Verified(hash) = &status else {
+                bail!("无法验证安装包，请手动核对发布页");
+            };
+            h.checksum_status = format!("Verified({hash})");
+            verified = Some(hash.clone());
             let strategy: &dyn UpdaterStrategy = match a.mode {
                 InstallMode::Portable | InstallMode::SingleBinaryCli => &files::FileStrategy,
-                _ => &installer::InstallerStrategy,
+                _ => &installer::InstallerStrategy(execution),
             };
-            h.message = strategy.apply(self, a, &p, &package, emit).await?;
+            h.message = strategy.apply(self, a, p, &package, emit).await?;
+            if !settings.auto_clean_downloads
+                && let Err(e) = cache::retain(
+                    job.parent().unwrap(),
+                    &package,
+                    &a.name,
+                    &p.to_version,
+                    &p.asset,
+                )
+            {
+                warning = Some(format!("无法保留下载的安装包：{e}"));
+            }
             Ok::<_, anyhow::Error>(status)
         }
         .await;
+        if matches!(
+            result
+                .as_ref()
+                .err()
+                .and_then(|e| e.downcast_ref::<UpdateError>()),
+            Some(UpdateError::AwaitingExit(_))
+        ) {
+            task.hash = verified.or(task.hash);
+            let event = task.event();
+            self.store.pending_installs().insert(task);
+            emit(event);
+            return result;
+        }
         if let Err(e) = &result
             && let Some(UpdateError::Cancelled(cleaned_bytes)) = e.downcast_ref::<UpdateError>()
         {
-            cache::finish(&job)?;
+            cache::finish(job)?;
             emit(Event::Cancelled {
                 cleaned_bytes: *cleaned_bytes,
             });
             return result;
         }
         emit(Event::CleaningUp);
-        let cleanup = cache::finish(&job);
+        let cleanup = cache::finish(job);
         h.finished_at = now();
         let event = match &result {
             Ok(_) => {
                 h.outcome = Outcome::Succeeded;
                 Event::Completed {
-                    new_version: p.to_version,
+                    new_version: p.to_version.clone(),
                     cleaned_bytes: if settings.auto_clean_downloads {
                         cleanup.as_ref().copied().unwrap_or(0)
                     } else {
@@ -368,7 +437,8 @@ impl<'a> Engine<'a> {
                     warning: cleanup
                         .as_ref()
                         .err()
-                        .map(|e| format!("临时文件未能完全清理：{e}")),
+                        .map(|e| format!("临时文件未能完全清理：{e}"))
+                        .or(warning),
                 }
             }
             Err(e) => {

@@ -527,7 +527,7 @@ export function GitHubInstallPanel({
                           disabled={installing}
                           onClick={() => setInstallerMode(m)}
                         >
-                          {m === "Silent" ? "静默安装" : "弹出向导"}
+                          {m === "Silent" ? "无感安装" : "普通安装"}
                         </button>
                       ))}
                     </div>
@@ -562,7 +562,7 @@ export function GitHubInstallPanel({
                     </div>
                     <small>
                       {installer ? (
-                        "留空使用安装包默认位置。若无法确认支持指定目录，将停止安装，请切换为「弹出向导」。"
+                        "留空使用安装包默认位置。若无法确认支持指定目录，将停止安装，请切换为「普通安装」。"
                       ) : (
                         <>校验通过后将自动注册为「{modes[selected.mode]}」。</>
                       )}

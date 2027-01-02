@@ -31,6 +31,7 @@ export const statuses: Record<Status, string> = {
 };
 export const stages: Record<Progress["stage"], string> = {
   PlanChanged: "请再次确认",
+  AwaitingExit: "等待退出",
   Queued: "排队中",
   Downloading: "下载中",
   Paused: "已暂停",
@@ -41,7 +42,7 @@ export const stages: Record<Progress["stage"], string> = {
   Installing: "安装中",
   VerifyingInstall: "验证版本",
   CleaningUp: "清理临时文件",
-  Completed: "更新完成",
+  Completed: "最新版",
   RolledBack: "已恢复原版本",
   Failed: "更新失败",
 };

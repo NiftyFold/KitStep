@@ -29,7 +29,7 @@ impl InstallerPlan {
         let lower = name.to_ascii_lowercase();
         let msi = lower.ends_with(".msi");
         if custom && !msi && (lower.contains("squirrel") || lower.contains("velopack")) {
-            bail!("该安装包不支持静默指定目录，建议切换为「弹出向导」自选安装位置");
+            bail!("该安装包不支持在无感安装时指定目录，建议切换为「普通安装」自选安装位置");
         }
         let mut plan = Self::classify(path, name, mode, execution, custom)?;
         if let Some(dir) = dir.filter(|_| custom) {
@@ -46,7 +46,7 @@ impl InstallerPlan {
                 InstallerFlavor::Inno => format!("/DIR=\"{value}\""),
                 InstallerFlavor::Msi => format!("INSTALLDIR=\"{value}\""),
                 InstallerFlavor::Standard => {
-                    bail!("该安装包不支持静默指定目录，建议切换为「弹出向导」自选安装位置")
+                    bail!("该安装包不支持在无感安装时指定目录，建议切换为「普通安装」自选安装位置")
                 }
             });
         }
@@ -104,7 +104,7 @@ impl InstallerPlan {
                 "/VERYSILENT",
                 "/SUPPRESSMSGBOXES",
                 "/NORESTART",
-                "/CLOSEAPPLICATIONS",
+                "/NOCLOSEAPPLICATIONS",
                 if elevated {
                     "/ALLUSERS"
                 } else {
@@ -149,6 +149,15 @@ pub(super) fn msiexec() -> Result<PathBuf> {
     Ok("msiexec.exe".into())
 }
 pub trait InstallerLauncher: Send + Sync {
+    fn running(&self, app: &ManagedApp) -> Result<bool> {
+        #[cfg(windows)]
+        return windows::executable_running(&app.executable);
+        #[cfg(not(windows))]
+        {
+            let _ = app;
+            Ok(false)
+        }
+    }
     fn uninstall_command(&self, app: &ManagedApp) -> Option<String> {
         crate::scanner::uninstall_command(app)
     }
@@ -180,26 +189,24 @@ impl InstallerLauncher for NativeLauncher {
 
 // Silent updaters can abort during initialization while the app lives in
 // the tray. Check the exact executable, never close it or its neighbours.
-pub(super) fn check_running(app: &ManagedApp, execution: InstallerExecutionMode) -> Result<()> {
-    #[cfg(not(windows))]
-    let _ = (app, execution);
-    #[cfg(windows)]
+pub(super) fn check_running(
+    launcher: &dyn InstallerLauncher,
+    app: &ManagedApp,
+    execution: InstallerExecutionMode,
+) -> Result<()> {
     if execution == InstallerExecutionMode::Silent
         && matches!(
             app.mode,
             InstallMode::UserInstaller | InstallMode::SystemInstaller
         )
-        && windows::executable_running(&app.executable).unwrap_or(false)
+        && launcher.running(app)?
     {
-        bail!(
-            "{} 正在运行，请从任务栏托盘退出后重试，或将安装方式改为「弹出向导」",
-            app.name
-        );
+        return Err(UpdateError::AwaitingExit(app.name.clone()).into());
     }
     Ok(())
 }
 
-pub(super) struct InstallerStrategy;
+pub(super) struct InstallerStrategy(pub InstallerExecutionMode);
 #[async_trait::async_trait]
 impl UpdaterStrategy for InstallerStrategy {
     async fn apply(
@@ -212,15 +219,15 @@ impl UpdaterStrategy for InstallerStrategy {
     ) -> Result<String> {
         ensure!(a.executable.is_file(), "Missing installation");
         let mut record = crate::storage::RollbackRecord::pending(a, p, package)?;
-        let execution = engine.store.settings()?.installer_mode;
-        check_running(a, execution)?;
+        let execution = self.0;
         let plan = InstallerPlan::detect(package, &p.asset, a.mode, execution)?;
+        check_running(engine.launcher, a, execution)?;
         emit(Event::Installing);
         let code = engine.launcher.launch(&plan)?;
         if code != 0 && !(plan.flavor == InstallerFlavor::Msi && code == 3010) {
             if execution == InstallerExecutionMode::Silent {
                 bail!(
-                    "静默安装未成功（退出码 {code}），请确认已从托盘退出 {}，或将安装方式改为「弹出向导」后重试",
+                    "无感安装未成功（退出码 {code}），请从托盘退出 {} 后重试，或选择普通安装",
                     a.name
                 );
             }
@@ -247,11 +254,11 @@ mod tests {
             InstallMode::UserInstaller,
             "org/demo".into(),
         )?;
-        let error = check_running(&app, InstallerExecutionMode::Silent)
+        let error = check_running(&NativeLauncher, &app, InstallerExecutionMode::Silent)
             .unwrap_err()
             .to_string();
-        assert!(error.contains("Demo 正在运行") && error.contains("弹出向导"));
-        check_running(&app, InstallerExecutionMode::Interactive)?;
+        assert!(error.contains("Demo 正在运行"));
+        check_running(&NativeLauncher, &app, InstallerExecutionMode::Interactive)?;
         Ok(())
     }
 
@@ -345,7 +352,7 @@ fn fresh_install_directory_arguments() -> Result<()> {
             build("nsis-setup.exe", Silent)
                 .unwrap_err()
                 .to_string()
-                .contains("不支持静默指定目录")
+                .contains("不支持在无感安装时指定目录")
         );
     }
     Ok(())

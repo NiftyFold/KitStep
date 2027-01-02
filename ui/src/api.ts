@@ -43,6 +43,7 @@ export type Binding = {
   skipped_tag: string | null;
 };
 export type Row = {
+  pending_install?: Omit<Progress, "id"> | null;
   web_access: "ApiOnly" | "Unconfirmed" | "Disabled" | "Public";
   version_only: boolean;
   reviewed_digest: string | null;
@@ -366,11 +367,14 @@ export type DownloadAction = "pause" | "resume" | "cancel" | "reconnect" | "clos
 export type CloseReason =
   | { stage: "Download"; transfer: string; name: string; downloaded_bytes: number }
   | { stage: "Installing" | "Rollback" };
+export type InstallChoice = Settings["installer_mode"] | null;
 export type Progress = {
+  retained?: boolean;
   transfer?: string;
   proxy_change?: "SlowDirect" | "Enabled" | "Changed";
   id: string;
   stage:
+    | "AwaitingExit"
     | "PlanChanged"
     | "Queued"
     | "Downloading"
@@ -399,7 +403,7 @@ export type Progress = {
 };
 export const active = (e?: Progress) =>
   !!e &&
-  !["Cancelled", "PlanChanged", "Failed", "RolledBack", "Completed"].includes(e.stage);
+  !["AwaitingExit", "Cancelled", "PlanChanged", "Failed", "RolledBack", "Completed"].includes(e.stage);
 export function fields(row: Row): Binding {
   const b = row.binding;
   return {
@@ -477,6 +481,8 @@ export const api = {
           force ? { id, force } : { id },
         ),
   quota: () => invoke<Quota>("github_quota"),
+  resolveInstall: (id: string, mode: InstallChoice) =>
+    invoke<Progress>("resolve_install", { id, mode }),
   start: (targets: Target[]) =>
     targets.length === 1
       ? invoke<Progress[]>("start_update", { target: targets[0] })

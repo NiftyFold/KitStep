@@ -160,6 +160,13 @@ impl Fixture {
             })
             .await;
         server.join().unwrap();
+        if matches!(
+            self.events.lock().unwrap().last(),
+            Some(UpdateProgressEvent::AwaitingExit { .. })
+        ) {
+            assert_eq!(self.store.history()?.len(), prior);
+            return result;
+        }
         if self.paths.tmp.join(".kitstep-cache").exists() {
             assert!(
                 fs::read_dir(self.paths.tmp.join(".kitstep-cache"))?
@@ -488,6 +495,235 @@ async fn portable_copy_conflict_restores_previous_files() -> Result<()> {
     Ok(())
 }
 
+// The app opens after the only network request. Resumes use a fresh engine
+// with a closed loopback port, so any attempted redownload fails the test.
+struct TrayInstaller {
+    checks: std::sync::atomic::AtomicUsize,
+    running: std::sync::atomic::AtomicBool,
+    launched: Mutex<Vec<(PathBuf, Vec<String>)>>,
+    metadata: PathBuf,
+}
+impl InstallerLauncher for TrayInstaller {
+    fn running(&self, _: &ManagedApp) -> Result<bool> {
+        use std::sync::atomic::Ordering::SeqCst;
+        Ok(self.checks.fetch_add(1, SeqCst) > 0 && self.running.load(SeqCst))
+    }
+    fn launch(&self, plan: &InstallerPlan) -> Result<u32> {
+        self.launched
+            .lock()
+            .unwrap()
+            .push((plan.path.canonicalize()?, plan.args.clone()));
+        fs::write(&self.metadata, br#"{"version":"2.0.0"}"#)?;
+        Ok(0)
+    }
+}
+
+const NSIS: &[u8] = b"Nullsoft verified installer";
+
+async fn wait_for_exit() -> Result<(Fixture, TrayInstaller, PathBuf)> {
+    let f = Fixture::new(UserInstaller)?;
+    let launcher = TrayInstaller {
+        checks: 0.into(),
+        running: true.into(),
+        launched: Mutex::default(),
+        metadata: f.a.install_path.join("package.json"),
+    };
+    let error = f
+        .run(vec![("demo-setup.exe", NSIS.to_vec())], &launcher)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error.downcast_ref(),
+        Some(UpdateError::AwaitingExit(_))
+    ));
+    assert!(matches!(
+        f.events.lock().unwrap().last(),
+        Some(UpdateProgressEvent::AwaitingExit { retained: true, .. })
+    ));
+    let root = f.paths.tmp.join(".kitstep-cache");
+    let package = fs::read_dir(&root)?
+        .next()
+        .unwrap()?
+        .path()
+        .join("package.exe");
+    assert_eq!(fs::read(&package)?, NSIS);
+    assert_eq!(sweep(&f.paths, &f.store)?, 0);
+    assert!(cache::clean(&f.paths, &f.store).is_err());
+    assert!(launcher.launched.lock().unwrap().is_empty());
+    Ok((f, launcher, package))
+}
+
+#[tokio::test]
+async fn running_before_download_never_requests_an_asset() -> Result<()> {
+    let f = Fixture::new(UserInstaller)?;
+    let launcher = TrayInstaller {
+        checks: 1.into(),
+        running: true.into(),
+        launched: Mutex::default(),
+        metadata: f.a.install_path.join("package.json"),
+    };
+    let mut r = release(&["demo-setup.exe"]);
+    r.assets[0].digest = Some(format!("sha256:{:x}", Sha256::digest(NSIS)));
+    let engine = Engine::new(&f.paths, &f.store, &launcher)?.loopback("127.0.0.1:0".parse()?)?;
+    let error = engine
+        .update(&f.a, &r, &|e| f.events.lock().unwrap().push(e))
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error.downcast_ref(),
+        Some(UpdateError::AwaitingExit(_))
+    ));
+    assert!(matches!(
+        f.events.lock().unwrap().last(),
+        Some(UpdateProgressEvent::AwaitingExit {
+            retained: false,
+            ..
+        })
+    ));
+    assert_eq!(f.store.cancel_install(&f.paths, &f.a.id)?, 0);
+    assert!(f.store.history()?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn running_preserves_verified_installer_and_resumes_without_network() -> Result<()> {
+    use std::sync::atomic::Ordering::SeqCst;
+    for mode in [
+        InstallerExecutionMode::Silent,
+        InstallerExecutionMode::Interactive,
+    ] {
+        let (f, launcher, package) = wait_for_exit().await?;
+        let original = package.canonicalize()?;
+        let engine =
+            Engine::new(&f.paths, &f.store, &launcher)?.loopback("127.0.0.1:0".parse()?)?;
+        let emit = |e| f.events.lock().unwrap().push(e);
+        let still_running = engine
+            .resume(&f.a, InstallerExecutionMode::Silent, &emit)
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            still_running.downcast_ref(),
+            Some(UpdateError::AwaitingExit(_))
+        ));
+        assert_eq!(fs::read(&package)?, NSIS);
+        if mode == InstallerExecutionMode::Silent {
+            launcher.running.store(false, SeqCst);
+        }
+        f.events.lock().unwrap().clear();
+        engine.resume(&f.a, mode, &emit).await?;
+        let events = f.events.lock().unwrap();
+        assert!(events.contains(&UpdateProgressEvent::VerifyingChecksum));
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, UpdateProgressEvent::Downloading { .. }))
+        );
+        assert!(matches!(
+            events.last(),
+            Some(UpdateProgressEvent::Completed { .. })
+        ));
+        let args = if mode == InstallerExecutionMode::Silent {
+            vec![String::from("/S")]
+        } else {
+            vec![]
+        };
+        assert_eq!(*launcher.launched.lock().unwrap(), [(original, args)]);
+        assert_eq!(
+            f.store.settings()?.installer_mode,
+            InstallerExecutionMode::Silent
+        );
+        assert!(!package.exists());
+        assert_eq!(f.store.history()?.len(), 1);
+        assert_eq!(f.store.history()?[0].outcome, Outcome::Succeeded);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn replaced_pending_installer_is_rejected_for_both_choices() -> Result<()> {
+    for mode in [
+        InstallerExecutionMode::Silent,
+        InstallerExecutionMode::Interactive,
+    ] {
+        let (f, launcher, package) = wait_for_exit().await?;
+        fs::write(&package, b"replacement")?;
+        launcher
+            .running
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        let engine =
+            Engine::new(&f.paths, &f.store, &launcher)?.loopback("127.0.0.1:0".parse()?)?;
+        let error = engine.resume(&f.a, mode, &|_| {}).await.unwrap_err();
+        assert!(matches!(
+            error.downcast_ref(),
+            Some(UpdateError::ChecksumMismatch { .. })
+        ));
+        assert!(launcher.launched.lock().unwrap().is_empty());
+        assert!(!package.exists());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn resumed_installer_honors_cache_preference_only_once() -> Result<()> {
+    let (f, launcher, package) = wait_for_exit().await?;
+    cache::save(&f.paths, &f.store, None, false)?;
+    let engine = Engine::new(&f.paths, &f.store, &launcher)?.loopback("127.0.0.1:0".parse()?)?;
+    engine
+        .resume(&f.a, InstallerExecutionMode::Interactive, &|_| {})
+        .await?;
+    assert!(!package.exists());
+    let status = cache::status(&f.paths, &f.store)?;
+    assert_eq!(
+        (status.file_count, status.size_bytes),
+        (1, NSIS.len() as u64)
+    );
+    assert_eq!(sweep(&f.paths, &f.store)?, 0);
+    assert_eq!(
+        cache::clean(&f.paths, &f.store)?.cleaned_bytes,
+        NSIS.len() as u64
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn pending_installer_requires_a_regular_file() -> Result<()> {
+    let (f, launcher, package) = wait_for_exit().await?;
+    fs::remove_file(&package)?;
+    fs::create_dir(&package)?;
+    let engine = Engine::new(&f.paths, &f.store, &launcher)?.loopback("127.0.0.1:0".parse()?)?;
+    let error = engine
+        .resume(&f.a, InstallerExecutionMode::Interactive, &|_| {})
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("路径无效"));
+    assert!(launcher.launched.lock().unwrap().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn cancel_or_startup_cleans_only_pending_package() -> Result<()> {
+    for restart in [false, true] {
+        let (f, _, package) = wait_for_exit().await?;
+        let backup = f.paths.tmp.join(".kitstep-cache/rollback/snapshot");
+        fs::create_dir_all(&backup)?;
+        fs::write(backup.join("package.exe"), b"snapshot")?;
+        if restart {
+            let reopened = StateStore::open(&f.paths)?;
+            assert_eq!(sweep(&f.paths, &reopened)?, 1);
+        } else {
+            assert_eq!(
+                f.store.cancel_install(&f.paths, &f.a.id)?,
+                NSIS.len() as u64
+            );
+            assert_eq!(f.store.cancel_install(&f.paths, &f.a.id)?, 0);
+        }
+        assert!(!package.exists());
+        assert_eq!(fs::read(backup.join("package.exe"))?, b"snapshot");
+        assert!(f.store.history()?.is_empty());
+    }
+    Ok(())
+}
+
 struct MockInstaller {
     flavor: InstallerFlavor,
     mode: InstallMode,
@@ -506,7 +742,7 @@ impl InstallerLauncher for MockInstaller {
                     "/VERYSILENT",
                     "/SUPPRESSMSGBOXES",
                     "/NORESTART",
-                    "/CLOSEAPPLICATIONS",
+                    "/NOCLOSEAPPLICATIONS",
                     if p.elevated {
                         "/ALLUSERS"
                     } else {
@@ -557,7 +793,7 @@ async fn installer_scope_exit_and_cleanup() -> Result<()> {
             } else {
                 let message = result.unwrap_err().to_string();
                 assert!(message.contains(&format!("退出码 {code}")));
-                assert!(message.contains("托盘") && message.contains("弹出向导"));
+                assert!(message.contains("托盘") && message.contains("普通安装"));
                 assert!(h.message.contains(&message));
                 assert_eq!(h.outcome, Outcome::Failed);
             }

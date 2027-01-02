@@ -631,6 +631,7 @@ async fn reconnect_reuses_only_unchanged_parts_and_fresh_validators() -> Result<
 async fn individual_cancel_releases_update_lock_and_does_not_log_failure() -> Result<()> {
     let mut f = Fixture::new(65536)?;
     f.app.verified = true;
+    fs::write(&f.app.executable, b"installed")?;
     f.app.asset_pattern = Some("demo.exe".into());
     let release = serde_json::from_value(serde_json::json!({
         "tag_name":"v2.0.0","assets":[{"name":"demo.exe","digest":format!("sha256:{}",f.plan.digest.as_ref().unwrap())}]

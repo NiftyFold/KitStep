@@ -37,7 +37,7 @@ fn transient_failure(message: &str) -> bool {
         return false;
     }
     // Older installations only stored the raw initialization exit code.
-    if error == "installer exited with code 1" || error.starts_with("静默安装未成功（退出码 1）")
+    if error == "installer exited with code 1" || error.contains("安装未成功（退出码 1）")
     {
         return true;
     }
@@ -481,6 +481,7 @@ pub struct History {
 pub struct StateStore(
     Arc<Mutex<Connection>>,
     pub(crate) Arc<crate::source::Requests>,
+    pub(crate) Arc<crate::updater::PendingInstalls>,
 );
 fn json(value: impl Serialize) -> Result<String> {
     Ok(serde_json::to_string(&value)?)
@@ -578,7 +579,11 @@ impl StateStore {
         }
         Self::migrate_v030(&tx)?;
         tx.commit()?;
-        Ok(Self(Arc::new(Mutex::new(c)), Arc::default()))
+        Ok(Self(
+            Arc::new(Mutex::new(c)),
+            Arc::default(),
+            Arc::default(),
+        ))
     }
     fn db(&self) -> std::sync::MutexGuard<'_, Connection> {
         self.0.lock().expect("state lock")

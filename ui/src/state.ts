@@ -11,9 +11,31 @@ export const ready = (row: Row) =>
   discovered(row) &&
   !!row.report.matched_asset;
 
+// The progress event can arrive well before the batch and list refresh finish.
+export function afterUpdate(row: Row, event?: Progress): Row {
+  if (event?.stage !== "Completed" || row.report.status === "Missing") return row;
+  const latest = event.new_version || row.report.latest;
+  if (!latest) return row;
+  const normalized = latest.replace(/^v/i, "");
+  if (row.report.latest && row.report.latest.replace(/^v/i, "") !== normalized) return row;
+  return {
+    ...row,
+    pending_install: null,
+    last_failure: null,
+    check_state: "Checked",
+    version_only: false,
+    binding: { ...row.binding, last_known_version: normalized },
+    report: {
+      ...row.report, latest: row.report.latest ?? latest, status: "Current", error: null,
+      local: { normalized, source: row.report.local?.source ?? "Installed" },
+    },
+  };
+}
+
 export function lastEvent(row: Row, live?: Progress): Progress | undefined {
   if (row.report.status === "Missing") return;
-  if (live) return live.stage === "Cancelled" ? undefined : live;
+  if (live) return live.stage === "Cancelled" || live.stage === "Completed" ? undefined : live;
+  if (row.pending_install) return { ...row.pending_install, id: row.binding.id };
   const last = row.last_failure;
   return last
     ? { id: row.binding.id, stage: last[0], reason: last[1] }
@@ -92,7 +114,7 @@ export function reason(text: string) {
   if (/os error 1223/.test(text)) return "已取消管理员授权";
   if (/Installer exited with code/.test(text))
     return text.replace("Installer exited with code", "安装未完成，退出码") +
-      "。请退出软件后重试，或将安装方式改为「弹出向导」";
+      "。请退出软件后重试，或将安装方式改为「普通安装」";
   if (/GitHub rate limit|GitHub 429/i.test(text))
     return "GitHub 请求次数已用完，请稍后重试或在设置中添加令牌";
   if (/error sending request|error decoding response body|timed out|timeout|connection (refused|aborted|reset|closed)|dns error/i.test(text))
@@ -148,7 +170,7 @@ export function summary(events: Progress[], name?: string) {
           size(done.reduce((n, e) => n + (e.cleaned_bytes || 0), 0)) +
           "）",
       );
-    if (done.some((e) => e.auto_clean === false))
+    if (done.some((e) => e.auto_clean === false && !e.warning))
       parts.push("安装包已保留在下载缓存中");
     const warning = done.find((e) => e.warning)?.warning;
     if (warning) parts.push(warning);

@@ -4,8 +4,8 @@ import type { Settings } from "./api";
 
 type Mode = Settings["installer_mode"];
 const options = [
-  { mode: "Silent", label: "静默安装", hint: "自动完成安装，少点下一步" },
-  { mode: "Interactive", label: "弹出向导", hint: "打开安装向导，逐步确认" },
+  { mode: "Silent", label: "无感安装", hint: "自动完成安装，少点下一步" },
+  { mode: "Interactive", label: "普通安装", hint: "打开安装向导，逐步确认" },
 ] as const;
 
 export function InstallModePicker({

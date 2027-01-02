@@ -72,6 +72,7 @@ export const eligible = (r: Row) =>
   !!r.binding.repository &&
   !!release(r).tag &&
   (!!release(r).notes.trim() ||
+    r.report.status === "Current" ||
     r.report.status === "UpdateAvailable" ||
     (r.report.status === "NeedsConfirmation" &&
       !r.binding.verified &&
@@ -437,7 +438,7 @@ export function AiResult({
                 disabled={disabled}
                 onClick={() => confirm?.(v.repo)}
               >
-                确认来源
+                确认
               </button>
               <button
                 className="small ghost"

@@ -34,6 +34,7 @@ pub enum CheckState {
 }
 #[derive(Serialize)]
 pub struct Row {
+    pub pending_install: Option<UpdateProgressEvent>,
     pub web_access: WebAccess,
     pub version_only: bool,
     pub reviewed_manifest: Option<(String, Option<String>)>,
@@ -152,6 +153,7 @@ fn relocated(mut old: ManagedApp, new: ManagedApp) -> ManagedApp {
 
 fn missing_row(binding: ManagedApp) -> Row {
     Row {
+        pending_install: None,
         report: Report {
             app: binding.as_app(),
             local: None,
@@ -345,6 +347,7 @@ impl Desktop {
                 Status::Current
             };
             return Ok(Row {
+                pending_install: None,
                 web_access: WebAccess::ApiOnly,
                 version_only: false,
                 reviewed_manifest: None,
@@ -396,6 +399,7 @@ impl Desktop {
             lines.join("\n")
         });
         Ok(Row {
+            pending_install: None,
             web_access: WebAccess::ApiOnly,
             version_only: false,
             reviewed_manifest: None,
@@ -531,6 +535,7 @@ impl Desktop {
                 Status::Current
             };
             return Ok(Row {
+                pending_install: None,
                 web_access,
                 version_only: false,
                 reviewed_manifest: None,
@@ -579,6 +584,7 @@ impl Desktop {
         }
         let notes = value.and_then(|v| v["body"].as_str().map(String::from));
         Ok(Row {
+            pending_install: self.store.pending_installs().event(&binding.id),
             web_access,
             version_only,
             reviewed_manifest,
@@ -1166,6 +1172,12 @@ impl Desktop {
         npm::rollback_npm_app(&self.store, &app, generation, emit_log).await
     }
     pub async fn save(&self, id: Option<String>, b: Binding) -> Result<String> {
+        if let Some(id) = &id {
+            ensure!(
+                self.store.pending_installs().event(id).is_none(),
+                "请先完成或取消待安装任务，再修改软件设置"
+            );
+        }
         let (exe, mode) = scanner::selected(&b.path, Some(b.mode))?;
         let mut a = ManagedApp::new(
             b.name.trim().to_owned(),
@@ -1290,7 +1302,8 @@ impl Desktop {
             .update(app, release, &|event| {
                 if matches!(
                     event,
-                    UpdateProgressEvent::Failed { .. }
+                    UpdateProgressEvent::AwaitingExit { .. }
+                        | UpdateProgressEvent::Failed { .. }
                         | UpdateProgressEvent::Cancelled { .. }
                         | UpdateProgressEvent::RolledBack { .. }
                         | UpdateProgressEvent::Completed { .. }
@@ -1322,7 +1335,7 @@ impl Desktop {
             ensure!(app.verified, "请先核对软件的 GitHub 仓库");
             ensure!(
                 app.repository.eq_ignore_ascii_case(&target.repository),
-                "仓库已变更，请重新检查并确认来源"
+                "仓库已变更，请重新检查并确认软件仓库"
             );
             let local = version::detect(&app.as_app())
                 .await
@@ -1346,6 +1359,45 @@ impl Desktop {
         self.record_preflight(target, from, &event, started)?;
         Ok(event)
     }
+    pub async fn resolve_install(
+        &self,
+        id: String,
+        mode: Option<crate::storage::InstallerExecutionMode>,
+        emit: impl Fn(Progress) + Send + Sync,
+    ) -> Result<Progress> {
+        let wrap = |event| Progress {
+            id: id.clone(),
+            event,
+        };
+        let Some(mode) = mode else {
+            let cleaned_bytes = self.store.cancel_install(&self.paths, &id)?;
+            return Ok(wrap(UpdateProgressEvent::Cancelled { cleaned_bytes }));
+        };
+        let app = self.get(&id)?;
+        let engine = Engine::new(&self.paths, &self.store, &NativeLauncher)?;
+        let last = Mutex::new(None);
+        let result = engine
+            .resume(&app, mode, &|event| {
+                let item = wrap(event);
+                *last.lock().unwrap() = Some(item.clone());
+                emit(item);
+            })
+            .await;
+        if let Some(item) = last.into_inner().unwrap()
+            && matches!(
+                item.event,
+                UpdateProgressEvent::AwaitingExit { .. }
+                    | UpdateProgressEvent::Cancelled { .. }
+                    | UpdateProgressEvent::Failed { .. }
+                    | UpdateProgressEvent::Completed { .. }
+            )
+        {
+            return Ok(item);
+        }
+        result?;
+        anyhow::bail!("未收到安装结果，请检查软件版本")
+    }
+
     pub async fn update(
         &self,
         targets: Vec<Target>,
@@ -1703,6 +1755,10 @@ mod tests {
         assert_eq!(history.len(), 3);
         assert_eq!(history[0].outcome, Outcome::Succeeded);
         assert_eq!(d.list().await?[0].report.status, Status::Current);
+        let reopened = Desktop::new(d.paths.clone(), Arc::new(MemorySecrets::default()))?;
+        let current = reopened.list().await?.pop().unwrap();
+        assert_eq!(current.report.status, Status::Current);
+        assert!(current.pending_install.is_none() && current.last_failure.is_none());
         Ok(())
     }
 
