@@ -235,6 +235,28 @@ const scan = async () => {
   await click("nav button:nth-child(3)");
   await click(".clean-empty button");
 };
+for (const enabled of [false, true]) {
+  test(`app header and rows share the same grid with AI ${enabled ? "on" : "off"}`, async (t) => {
+    await render(t, enabled);
+    const list = q(".app-list");
+    const header = list.querySelector(":scope > .legend.gridrow");
+    const rows = [...list.querySelectorAll(":scope > .item > .gridrow")];
+    assert.equal(header.children.length, 5);
+    assert.equal(rows.length, 2);
+    assert.equal(!!list.querySelector(".gridrow .ai-button"), enabled);
+    for (const row of rows) {
+      assert.equal(row.children.length, header.children.length + 1);
+      assert.ok(row.children[1].matches(".identity"));
+      assert.ok(row.children[2].matches(".version-cell"));
+      assert.ok(row.children[2].querySelector(".versions"));
+      assert.ok(row.children[3].matches(".status"));
+      assert.ok(row.children[4].matches(".actions"));
+      assert.ok(row.children[5].matches("button.icon[aria-label]"));
+      assert.equal(row.children[4].querySelector(".icon"), null);
+    }
+  });
+}
+
 test("off hides every list action and only the drawer links to settings", async (t) => {
   const db = await render(t, false);
   await button("扫描本机");
@@ -639,7 +661,8 @@ for (const tag of ["v4.0.64", "4.0.64"]) {
       assert.ok(!q(".drawer"));
       await click('.item:has([aria-label="选择 CC Switch"])');
       assert.ok(q('.drawer .ai-toggle[aria-expanded="false"]'));
-      await button("AI 划重点");
+      assert.equal(q(".drawer .ai-button").textContent, "AI 更新速阅");
+      await click(".drawer .ai-button");
       assert.ok(q('.item .ai-toggle[aria-expanded="true"]'));
       assert.equal(jobs(db).length, 1);
       await click(".ai-original summary");

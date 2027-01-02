@@ -603,16 +603,18 @@ export function CleanerPage({ active = true }: { active?: boolean }) {
                       onChange={(e) => update(group, e.target.checked)}
                     />
                   )}
-                  <h3>
-                    {labels[t]} ({group.length})
-                  </h3>
-                  <small>
-                    {locked
-                      ? "请稍后重新扫描"
-                      : t === "safe"
-                        ? "已默认选中"
-                        : "请先核对再选择"}
-                  </small>
+                  <div className="clean-title">
+                    <h3>
+                      {labels[t]} ({group.length})
+                    </h3>
+                    <small>
+                      {locked
+                        ? "请稍后重新扫描"
+                        : t === "safe"
+                          ? "已默认选中"
+                          : "请先核对再选择"}
+                    </small>
+                  </div>
                   <b>{sum(group)}</b>
                 </div>
                 {group.map((item) => (

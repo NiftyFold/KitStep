@@ -814,17 +814,17 @@ export function SkillsPage({
                       查看改动
                     </button>
                   )}
-                  <button
-                    className="icon ghost"
-                    aria-label={"查看 " + s.name + " 详情"}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onSelect(s.id);
-                    }}
-                  >
-                    <ChevronRight />
-                  </button>
                 </div>
+                <button
+                  className="icon ghost"
+                  aria-label={"查看 " + s.name + " 详情"}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onSelect(s.id);
+                  }}
+                >
+                  <ChevronRight />
+                </button>
               </div>
             </article>
           ))}

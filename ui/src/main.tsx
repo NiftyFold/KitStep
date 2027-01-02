@@ -1240,7 +1240,7 @@ export function App() {
                   : "暂未匹配到软件，可在下方手动关联仓库。"}
               </p>
             ) : (
-              <div className="panel list">
+              <div className="panel list app-list">
                 <div className="gridrow legend">
                   <input
                     className="pick"
@@ -1340,7 +1340,7 @@ export function App() {
                             <small>{b.npm_package ?? b.repository}</small>
                           </span>
                         </div>
-                        <div>
+                        <div className="version-cell">
                           {b.watch ? (
                             <>
                               <div className="versions">
@@ -1494,17 +1494,17 @@ export function App() {
                               重试
                             </button>
                           ) : null}
-                          <button
-                            className="icon ghost"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              select(b.id);
-                            }}
-                            aria-label={"查看 " + b.name + " 详情"}
-                          >
-                            <ChevronRight />
-                          </button>
                         </div>
+                        <button
+                          className="icon ghost"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            select(b.id);
+                          }}
+                          aria-label={"查看 " + b.name + " 详情"}
+                        >
+                          <ChevronRight />
+                        </button>
                       </div>
                       {event?.stage === "AwaitingExit" && (
                         <InstallGuide name={b.name} event={event} disabled={disabled}

@@ -8,7 +8,7 @@
 .clean-bar,
 .clean-summary,
 .clean-actions,
-.clean-heading,
+.clean-title,
 .clean-foot,
 .clean-modes b {
   display: flex;
@@ -98,6 +98,10 @@ main:has(> .cleaner) > header {
 }
 .cleaner .clean-group {
   margin-block: 0;
+  display: grid;
+  --clean-inset: 18px;
+  grid-template-columns: calc(var(--clean-inset) + 16px) 34px minmax(0, 1fr) auto auto;
+  column-gap: 14px;
 }
 main > .cleaner {
   width: 100%;
@@ -203,8 +207,7 @@ main:has(> .cleaner) > header,
   margin-left: auto;
 }
 
-.clean-summary button,
-.clean-heading b {
+.clean-summary button {
   margin-left: auto;
 }
 .clean-summary strong {
@@ -229,7 +232,19 @@ main:has(> .cleaner) > header,
 }
 .clean-heading,
 .clean-row {
-  padding: 13px 18px;
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: center;
+  padding: 13px var(--clean-inset);
+}
+.clean-title {
+  grid-column: 2 / 4;
+  flex-wrap: wrap;
+}
+.clean-heading b {
+  grid-column: 4;
+  text-align: right;
 }
 .clean-heading h3 {
   margin: 0;
@@ -240,10 +255,7 @@ main:has(> .cleaner) > header,
   font-variant-numeric: tabular-nums;
 }
 .clean-row {
-  display: grid;
-  grid-template-columns: 16px 34px minmax(0, 1fr) auto auto;
-  align-items: center;
-  gap: 14px;
+  row-gap: 14px;
   border-top: 1px solid var(--line);
   cursor: pointer;
 }
@@ -387,15 +399,16 @@ main:has(> .cleaner) > header,
   margin: 0;
 }
 @media (max-width: 1100px) {
-  .clean-row {
-    gap: 10px;
-    padding-inline: 13px;
+  .cleaner .clean-group {
+    --clean-inset: 13px;
+    column-gap: 10px;
+  }
+  .clean-row,
+  .clean-heading {
+    row-gap: 10px;
   }
   .clean-row .clean-actions {
     gap: 0;
-  }
-  .clean-heading {
-    padding-inline: 13px;
   }
   .clean-row .ghost {
     padding-inline: 5px;

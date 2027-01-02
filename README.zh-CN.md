@@ -1,144 +1,118 @@
 <div align="center">
 
-# KitStep by NiftyFold
+# KitStep
 
-*稳步升级，随时回退*
-
-[English](README.md) | **简体中文**
+[English](README.md) · **简体中文**
 
 [![最新版本][release-badge]][releases-latest]
-[![开源协议: GPL-3.0-only][license-badge]](LICENSE)
-[![适用平台: Windows 10/11 x64][platform-badge]][releases-latest]
+[![GPL-3.0-only][license-badge]](LICENSE)
+[![Windows 10/11 x64][platform-badge]][releases-latest]
 
-在 Windows 上集中更新 GitHub 软件、Agent CLI 与 AI Skills，支持 SHA-256 校验和一键回退。还可以清理各类桌面软件更新后留下的安装包，腾出磁盘空间，并提供默认关闭的可选 AI 辅助。
+在 Windows 上集中更新 GitHub 桌面软件、便携版、Agent CLI 和 AI Skills。先看版本差异，再校验安装包，更新后不习惯还能一键回退。
+
+[下载 Windows 版][releases-latest] · [快速开始](#快速开始) · [更新清理](#更新清理) · [可选 AI 辅助](#可选-ai-辅助)
 
 </div>
 
----
+![我的软件对比本地与最新版本，展示待确认软件和仅关注的仓库](docs/images/overview-apps.png)
 
-<p align="center">
-  <img src="docs/images/overview-apps.png" alt="KitStep 我的软件与 Agent CLI 主界面" width="100%" />
-</p>
+## 快速开始
 
-<p align="center">
-  <img src="docs/images/overview-skills.png" alt="KitStep AI Skills 技能库与本地修改保护抽屉" width="100%" />
-</p>
+1. 从 [最新发布页][releases-latest] 下载 `KitStep_*_x64-setup.exe` 和 `SHA256SUMS.txt`。在下载目录打开 PowerShell，对比下列命令显示的两份摘要。
 
-<p align="center">
-  <img src="docs/images/overview-cleaner.png" alt="KitStep 更新清理对比安装包与本机版本，分组展示可安心清理、需确认留存和使用中的文件" width="100%" />
-</p>
+   ```powershell
+   Get-FileHash .\KitStep_*_x64-setup.exe -Algorithm SHA256
+   Get-Content .\SHA256SUMS.txt
+   ```
 
-## 核心能力
+2. 摘要一致后，运行安装包为当前用户安装。未签名的构建可能触发 Windows SmartScreen 提示。如果摘要不一致，请删除安装包。
+3. 打开「我的软件」，点击「扫描本机」。KitStep 会检查 Windows 卸载记录、便携版目录和命令行工具目录。遇到「待确认软件」，先核对匹配的 GitHub 仓库，再点「确认」。没有匹配上的软件也可以手动关联仓库。
+4. 点击「检查更新」，对比本地版本与最新版本。可以逐个更新、勾选后批量更新，或一键更新所有符合条件的软件。只想跟踪发布动态时，选择「仅关注」即可。
 
-### 1. GitHub 软件、便携版与命令行工具
-- **自动扫描发现**：一键识别本机已安装软件、便携版文件夹和常用命令行工具，并自动匹配对应的 GitHub 项目发布页。
-- **下载即做 SHA-256 校验**：安装前自动核对 GitHub 官方文件摘要与发布校验清单，摘要不一致立即中止，避免装错或损坏。
-- **灵活安装与仅关注模式**：支持静默更新或弹出安装向导，可自定义新装软件的默认目录；对暂不想安装的开源项目，也能通过「仅关注」模式订阅新版本提醒。
+本文截图使用模拟数据，展示了开启 AI 辅助后的界面。管理软件、技能、备份和更新残留都无需配置 AI 服务。
 
-### 2. Agent CLI 管理（不占 GitHub 额度）
-- **原包管理器精准追踪**：自动识别通过 `npm` / `pnpm` / `bun` 全局安装的 Agent CLI（Claude Code、Codex CLI、Gemini CLI、OpenCode 等）以及 `rtk` 等 GitHub 命令行工具。
-- **直连 npm 源查更新**：npm 系 Agent CLI 直接查询公开 npm 源，完全不消耗 GitHub API 额度。
-- **实时升级日志与一键回退**：调用原包管理器升级并实时展示过程日志，新版不顺手时可一键回退到上一个版本。
+## 下载、安装与回退
 
-### 3. AI Skills 技能库（更新前先保护）
-- **多目录扫描与软链接去重**：自动扫描 `.agents`、`.claude`、`.gemini`、`.codex`、`.cursor` 及自定义目录中的 `SKILL.md`，并将多个工具共享的软链接合并为同一条目。
-- **多种更新来源**：支持自动识别 Git 仓库、技能清单（lockfile），也支持为本地技能手动关联 GitHub 仓库或子目录链接。
-- **防误覆盖、Diff 预览与 14 天快照**：检测到本地有修改时自动暂停覆盖，先看清增删变更预览，再选择「先留备份，再覆盖更新」或「保留本地，跳过此次」，并保留 14 天一键恢复快照。
+- **选择安装方式。** 选择「无感安装」后，支持此方式的软件会自动完成安装。想自己选择组件或目录时，用「普通安装」打开安装向导。可在设置中分别指定默认新装目录和下载缓存目录，并开启更新后自动清理。
+- **核对官方 SHA-256。** 安装前，KitStep 会对照 GitHub 发布文件的官方摘要或项目方的校验清单。摘要不一致会中止更新，缺少必要校验信息时可前往发布页手动核对。
+- **掌控大文件下载。** 支持分段下载的大安装包会用多路并发加速。进度条旁的圆形按钮可以暂停、继续或取消，取消后自动清理临时缓存。下载中或已暂停时关窗，可以确认取消下载并退出。安装或回退期间则会提示等待完成。
+- **切换代理后继续下载。** 直连持续较慢时会出现网络提醒。选择跟随系统代理后，开启或切换代理会自动重连，服务器支持续传时从原进度继续。
+- **软件还在运行时保留安装包。** 退出软件和托盘进程后，可用已校验的安装包继续无感安装，无需重新下载。也可以仅此次改用普通安装。
+- **14 天内一键回退。** 有可用备份时，从软件或技能详情恢复上一版程序、包版本或技能快照，保留个人应用数据。在设置中可以查看或清空回退备份。
 
-### 4. 更新清理
+### Agent CLI
 
-**点击才扫描，不在后台常驻。** 即使剪映专业版、网易云音乐、Orca、微信等软件装在不同磁盘上，KitStep 也能找到它们。扫描时先检查这些软件和 Electron Updater、Squirrel.Windows 等更新框架的专用目录，再到常见的更新和临时文件夹中查找其他安装包。
+KitStep 能识别由 `npm`、`pnpm` 或 `bun` 全局安装的 Claude Code、Codex CLI、Gemini CLI 和 OpenCode 等工具。查版本直连公开 npm 源，不占用 GitHub API 额度。升级调用原包管理器，实时显示日志，也能回退到上一版。通过 GitHub 发布的单文件命令行工具沿用上面的软件更新流程。
 
-- **看清版本再清理。** 列表直接对比安装包版本和本机已装版本。只有「可安心清理」的项目默认勾选。旧版程序目录、可能待安装的新包、近期下载且版本未识别的文件归入「需确认留存」。使用中的文件自动跳过。
-- **自己决定扫描范围。** 默认不扫描「下载」文件夹。手动开启后，只列出超过 7 天、至少 10 MB 的安装程序，留给你逐项核对。可以打开文件位置，也可以忽略想保留的项目。
-- **每次默认移入 Windows 回收站。** 选择「直接彻底删除」时，会再弹窗确认。确认时可勾选不再提醒，之后随时能在「设置」里重新开启「彻底删除前二次确认」。
+## AI Skills
 
-更新清理会避开草稿、聊天记录和个人数据目录，也会跳过 KitStep 自身的下载缓存与 14 天回退快照。
+自动扫描 Codex、Claude Code、Gemini CLI、Cursor 等工具的常用技能目录，也可以添加自定义目录。KitStep 读取 `SKILL.md`，把指向同一技能的软链接合并显示。更新来源可以是 Git 仓库、技能锁文件，也可以手动关联 GitHub 仓库及其子目录。
 
-### 5. 可选 AI 辅助
-- **默认关闭、零打扰克制体验**：不开启时主界面不出现任何 AI 按钮；所有核心更新、AI Skills、回退与更新清理功能完整支持本地/离线使用。
-- **灵活接口与隐私保护**：兼容任意 OpenAI 格式接口（内置 DeepSeek / OpenAI / 硅基流动 / 通义千问 / 本机 Ollama / 自定义预设），API 密钥加密存入 Windows 凭据管理器；本机 Ollama 允许留空密钥并自动绕过系统代理直连。外发前自动对用户目录路径脱敏，绝不上传本地文件内容，自带 SQLite 本地缓存且可随时取消。
-- **三大纯手动单条/多选辅助**：
-  - **更新清理 → AI 帮我辨认**：解释陌生安装包来源与删除影响，不改变安全分级、不代勾删除。
-  - **我的软件 → AI 划重点**：将长篇英文 Release Notes 提炼为升级建议、核心变化与兼容性注意点。
-  - **未匹配本机软件 → AI 帮找开源仓库**：候选必须经本地 GitHub API 实名验真后才呈现「确认来源」，防幻觉并拦截闭源软件。
+批量更新会跳过有本地修改的技能。点击「查看改动」预览增删差异，再决定先备份后覆盖，还是保留本地、跳过此次更新。快照保留 14 天。
 
-### 6. 隐私安全、额度与空间掌控
-- **本地优先，零遥测**：数据、日志与配置全部保存在本机 `%LOCALAPPDATA%\KitStep`，登录凭据加密存放在 Windows 凭据管理器，不收集、不上传任何使用数据。
-- **免登录也能用，按需提额**：支持免登录公开网页兜底查更新，也支持 15 秒一键登录 GitHub（只读公开信息、零写权限）或手动配置个人令牌，将额度提升至 5,000 次/小时。
-- **缓存与回退空间可控**：支持自定义下载缓存目录、更新后自动清理临时安装包，并可在设置页随时查看或清空 14 天内的回退备份。
+![AI Skills 列出所属目录、更新来源和本地修改状态](docs/images/overview-skills.png)
 
-## 快速开始与下载
+## 更新清理
 
-1. 前往 [GitHub Releases][releases-latest] 下载最新的 Windows x64 安装包（`KitStep_*_x64-setup.exe`）与校验文件 `SHA256SUMS.txt`。
-2. *（可选）* 运行前可在 PowerShell 中核对安装包的 SHA-256 摘要：
+点击扫描才查找更新残留，后台没有常驻的清理进程。KitStep 会跨盘检查常用软件和 Electron Updater、Squirrel.Windows 等更新框架的目录，结合 Windows 可执行文件的 PE 信息和图标识别安装包。环形图显示各盘占用，列表逐项对比安装包和本机已装版本。
 
-```powershell
-Get-FileHash .\KitStep_*_x64-setup.exe -Algorithm SHA256
-Get-Content .\SHA256SUMS.txt
-```
+| 安全分级 | 默认处理 |
+| --- | --- |
+| 可安心清理 | 默认勾选，清理前可以核对预计释放的空间。 |
+| 需确认留存 | 不勾选。请逐项核对旧版程序目录、可能待安装的新版和版本不明的安装包。 |
+| 使用中，暂不可清理 | 自动跳过，等软件释放文件后再扫描。 |
 
-> 开源构建目前未附加商业代码签名，首次运行时 Windows SmartScreen 可能会弹出提示。核对 `SHA256SUMS.txt` 一致后，点击「更多信息 → 仍要运行」即可。
+默认跳过「下载」文件夹。手动开启后，只列出超过 7 天且至少 10 MB 的安装程序供核对。可以打开文件位置，或忽略想在今后扫描中跳过的项目。
 
-3. 打开 KitStep，点击「扫描本机」并核对新发现的软件来源；如需集中存放新下载的便携版或命令行工具，可在「设置 → 默认新装目录」中指定目标文件夹。
+清理默认移入 **Windows 回收站**，彻底删除另有二次确认。程序内置保护规则，排除草稿、聊天记录、个人数据目录，以及 KitStep 自己的下载缓存和回退快照。
 
-### GitHub 查询额度说明
+![更新清理按磁盘展示占用，对比安装包版本并标明三种安全分级](docs/images/overview-cleaner.png)
 
-通过 `npm` / `pnpm` / `bun` 安装的 Agent CLI 直连公开 npm 源，**不消耗 GitHub 额度**。针对 GitHub 软件更新，KitStep 提供三档方式：
+## 可选 AI 辅助
 
-| 使用方式 | 查询额度 | 说明与权限 |
-| --- | --- | --- |
-| **免登录（默认）** | 60 次/小时 + 公开网页兜底 | 装完即用；使用共享代理节点时较容易触发限流。 |
-| **一键登录 GitHub（推荐）** | 5,000 次/小时 | 浏览器输入短码约 15 秒完成，**零仓库写权限**，仅读取公开版本信息。 |
-| **手动配置令牌（PAT）** | 5,000 次/小时 | 无需勾选任何敏感权限，保存于本机 Windows 凭据管理器。 |
+AI 辅助**默认关闭**，未配置并启用时主列表不显示 AI 操作按钮。所有请求都由你手动发起，途中可以取消。
+
+| 位置 | 用法 |
+| --- | --- |
+| 我的软件 | 对单条或多选更新使用「AI 更新速阅」，查看主要变化、升级建议与兼容性提示。 |
+| 软件详情 | 展开发布说明原文，点击「AI 翻译成中文」，随时切回原文对照。 |
+| 更新清理 | 对一个或多个陌生安装包使用「AI 识别」，了解来源和删除影响。AI 不会改变安全分级或代为勾选。 |
+| 未匹配的本机软件 | 单条或多选使用「AI 找仓库」。KitStep 在本机向 GitHub 验真，通过后才显示候选仓库，交由你「确认」。 |
+
+设置提供六种连接选项，包括 DeepSeek、OpenAI、硅基流动、通义千问、本机 Ollama 和自定义 OpenAI 兼容接口。可以在线拉取并搜索模型列表，也可以手动输入模型名称。本机 Ollama 自动绕过代理直连，无需 API 密钥。
+
+API 密钥和 GitHub 凭据加密保存在 Windows 凭据管理器中。发送必要的元数据或发布说明前，KitStep 会对本地用户目录、临时目录等路径脱敏，不上传本地文件内容。结果缓存在本机 SQLite 中，已缓存的速阅和识别结果默认收起，展开查看无需再次请求。
+
+## GitHub 访问与本地数据
+
+配置、日志和数据库保存在本机，无遥测。免登录即可检查公开 GitHub 项目，并有公开网页兜底。需要更多查询额度时，可使用 GitHub 设备登录，或填写不勾选任何权限的经典个人令牌。通常可从每小时 60 次提升至 5,000 次，无需仓库写权限。
 
 <details>
-<summary>可选：自编译用户如何配置自己的 GitHub OAuth App（Device Flow）</summary>
+<summary>自行编译时使用自己的 GitHub OAuth 应用</summary>
 
-普通用户无需自己创建，直接使用软件内置的「一键登录 GitHub」或手动令牌即可。以下仅面向自行编译源码、希望使用独立 OAuth App 的开发者：
-
-1. 打开 `https://github.com/settings/applications/new`（路径：右上角头像 → Settings → 左侧最底部 Developer settings → OAuth Apps → New OAuth App）。
-2. 填写以下信息：
-   - **Application name**：`KitStep`
-   - **Homepage URL**：`https://github.com/NiftyFold/KitStep`
-   - **Application description**：`Windows GitHub 软件、Agent CLI 与 AI Skills 一键更新工具`（选填）
-   - **Authorization callback URL**：`http://localhost`（必填占位项，桌面端设备登录实际用不到）
-3. **务必勾选 `Enable Device Flow`**；**不需要**生成 Client Secret（桌面端设备登录仅使用公开的 `Client ID`）。
-4. 获取公开的 `Client ID`（通常以 `Ov23li...` 开头）后，可在启动 KitStep 前设置环境变量 `KITSTEP_GITHUB_CLIENT_ID`，或填入 [crates/kitstep-core/src/oauth.rs](crates/kitstep-core/src/oauth.rs) 中的 `GITHUB_OAUTH_CLIENT_ID` 常量。
+[注册 OAuth 应用](https://github.com/settings/applications/new)，填写项目主页，回调地址用 `http://localhost` 占位。开启 Device Flow，启动 KitStep 前将公开的客户端 ID 写入环境变量 `KITSTEP_GITHUB_CLIENT_ID`。设备登录无需客户端密钥。
 
 </details>
 
-## 安全与隐私承诺
+## 本地开发
 
-- **安装前必做校验**：自动核对 GitHub 官方摘要或发布校验文件，校验失败立即停止更新。
-- **只退程序，不删个人数据**：无论是桌面软件、Agent CLI 还是 AI Skills，回退只恢复程序本体或技能快照，不删改你的个人配置与业务数据。
-- **本地改动保护**：AI Skills 存在本地修改时默认跳过批量更新，每次覆盖更新前均保留 14 天回退快照。
-- **本地优先、零数据上报**：无埋点、无后台上传。GitHub 凭据与可选 AI 密钥仅存于 Windows 凭据管理器；启用 AI 辅助并主动点击时，外发前自动脱敏用户目录路径，绝不上传本地文件内容。
-
-## 本地开发与构建
-
-**环境要求**（Windows 10/11 x64）：Stable Rust（MSVC 工具链与 Windows SDK）、WebView2、Node.js 与 pnpm。
+在 Windows x64 上准备稳定版 Rust、MSVC 工具链、Windows SDK、WebView2、Node.js 和 pnpm。
 
 ```powershell
 git clone https://github.com/NiftyFold/KitStep.git
 cd KitStep
 pnpm --dir ui install --frozen-lockfile
-
-# 运行后端与前端测试
 cargo test --workspace
 pnpm --dir ui test
-
-# 构建 Windows NSIS 安装包
 .\scripts\build-windows.ps1
 ```
 
-开发调试可运行 `pnpm --dir ui tauri dev`，也可通过 `cargo build -p kitstep-cli` 单独构建命令行版本。架构设计说明见 [docs/architecture.md](docs/architecture.md)。
+运行 `pnpm --dir ui tauri dev` 调试桌面端，或用 `cargo build -p kitstep-cli` 单独构建命令行工具。详见[架构说明](docs/architecture.md)。
 
 ## 开源协议
 
-Copyright © NiftyFold。本项目基于 [GNU General Public License v3.0 only](LICENSE)（`GPL-3.0-only`）协议开源。
+Copyright © NiftyFold。本项目按 [GNU 通用公共许可证第 3 版](LICENSE)（仅此版本，`GPL-3.0-only`）开源。
 
-<!-- Repository links: update these URLs if the repository is transferred -->
 [releases-latest]: https://github.com/NiftyFold/KitStep/releases/latest
 [release-badge]: https://img.shields.io/github/v/release/NiftyFold/KitStep?display_name=tag
 [license-badge]: https://img.shields.io/badge/license-GPL--3.0--only-blue.svg

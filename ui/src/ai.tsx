@@ -572,7 +572,7 @@ export function AiDetail({
     <>
       {(!done || !ai.expanded(request)) && (
         <AiButton requests={[request]}>
-          {isFile ? "AI 识别" : "AI 划重点"}
+          {isFile ? "AI 识别" : "AI 更新速阅"}
         </AiButton>
       )}
       <AiResult request={request} />
